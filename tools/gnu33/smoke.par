@@ -1,0 +1,5 @@
+# Minimal GNU33 GDB simulator parameter file for C33 CPU tests.
+RAM   000000 003fff 00W
+IO    040000 04ffff 00H
+ROM   c00000 c0ffff 00H
+STACK 000000 003fff

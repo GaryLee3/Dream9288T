@@ -1,0 +1,15 @@
+.tools/
+build-*/
+*.elf
+*.exe
+*.ilk
+*.lib
+*.o
+*.obj
+*.pdb
+*.stackdump
+tools/gnu33/out/
+tools/gnu33/stage/
+tools/nand/stage/
+tools/oracle/out/
+tools/oracle/out-*/

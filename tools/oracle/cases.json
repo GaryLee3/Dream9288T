@@ -1,0 +1,1305 @@
+[
+  {
+    "name": "alu_flags",
+    "description": "ld/add/sub/cmp update GPRs and PSR flags",
+    "steps": 4,
+    "asm": [
+      "ld.w %r1,1",
+      "add  %r1,1",
+      "sub  %r1,1",
+      "cmp  %r1,1"
+    ],
+    "words": ["0x6c11", "0x6011", "0x6411", "0x6811"],
+    "expect": {
+      "pc": "0x00c0000c",
+      "psr": "0x00000002",
+      "r": {"1": "0x00000001"},
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "ext_immediate",
+    "description": "EXT extends a signed immediate target instruction",
+    "steps": 2,
+    "asm": [
+      "ext 0",
+      "ld.w %r1,0x30"
+    ],
+    "words": ["0xc000", "0x6f01"],
+    "expect": {
+      "pc": "0x00c00008",
+      "psr": "0x00000000",
+      "r": {"1": "0x00000030"},
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "memory_word_roundtrip",
+    "description": "register indirect word store and load round-trip through RAM",
+    "steps": 5,
+    "asm": [
+      "ext 0",
+      "ld.w %r1,0x20",
+      "ld.w %r2,0x12",
+      "ld.w [%r1],%r2",
+      "ld.w %r3,[%r1]"
+    ],
+    "words": ["0xc000", "0x6e01", "0x6d22", "0x3c12", "0x3013"],
+    "dump_memory": [{"address": "0x00000020", "length": 4}],
+    "expect": {
+      "pc": "0x00c0000e",
+      "psr": "0x00000000",
+      "r": {"1": "0x00000020", "2": "0x00000012", "3": "0x00000012"},
+      "memory": [{"address": "0x00000020", "bytes": ["0x12", "0x00", "0x00", "0x00"]}],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "bit_operation_memory",
+    "description": "byte store plus bnot updates RAM through class 5 bit op",
+    "steps": 5,
+    "asm": [
+      "ext 0",
+      "ld.w %r1,0x30",
+      "ld.w %r2,2",
+      "ld.b [%r1],%r2",
+      "bnot [%r1],0"
+    ],
+    "words": ["0xc000", "0x6f01", "0x6c22", "0x3412", "0xb410"],
+    "dump_memory": [{"address": "0x00000030", "length": 1}],
+    "expect": {
+      "pc": "0x00c0000e",
+      "psr": "0x00000000",
+      "r": {"1": "0x00000030", "2": "0x00000002"},
+      "memory": [{"address": "0x00000030", "bytes": ["0x03"]}],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "extended_macro_xld_xbit",
+    "description": "GNU33 xld/xbset/xbtst macros expand to EXT-backed load/store and bit operations",
+    "steps": 11,
+    "asm": [
+      "xld.w %r1,0xffffffff",
+      "xld.w %r2,0x20",
+      "xld.w [%r2+0x10],%r1",
+      "xld.w %r3,[%r2+0x10]",
+      "xbset [%r2+0x10],0",
+      "xbtst [%r2+0x10],0"
+    ],
+    "words": [
+      "0x6ff1", "0xc000", "0x6e02", "0xc010",
+      "0x3c21", "0xc010", "0x3023", "0xc010",
+      "0xb020", "0xc010", "0xa820"
+    ],
+    "dump_memory": [{"address": "0x00000030", "length": 4}],
+    "expect": {
+      "pc": "0x00c0001a",
+      "psr": "0x00000001",
+      "r": {
+        "1": "0xffffffff",
+        "2": "0x00000020",
+        "3": "0xffffffff"
+      },
+      "memory": [{"address": "0x00000030", "bytes": ["0xff", "0xff", "0xff", "0xff"]}],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "extended_macro_xjp",
+    "description": "GNU33 xjp sign32 macro expands to two EXT prefixes plus jp and reaches the far relative target",
+    "steps": 3,
+    "asm": [
+      "xjp 0x400000"
+    ],
+    "words": ["0xc008", "0xc000", "0x1e00"],
+    "expect": {
+      "pc": "0x01000008",
+      "psr": "0x00000000",
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "extended_macro_xalu",
+    "description": "GNU33 xsub/xcmp and xand/xoor/xxor/xnot macros expand to EXT-backed ALU immediates",
+    "steps": 18,
+    "asm": [
+      "ld.w %r1,0x1f",
+      "xsub %r1,0x80",
+      "ld.w %r2,-1",
+      "xand %r2,0x12345678",
+      "ld.w %r3,0",
+      "xoor %r3,0x10040",
+      "ld.w %r4,0",
+      "xxor %r4,0xffffff80",
+      "xnot %r5,0x12345678",
+      "xcmp %r1,0xffffff9f"
+    ],
+    "words": [
+      "0x6df1", "0xc002", "0x6401", "0x6ff2",
+      "0xc246", "0xd159", "0x7382", "0x6c03",
+      "0xc401", "0x7403", "0x6c04", "0xdffe",
+      "0x7804", "0xc246", "0xd159", "0x7f85",
+      "0xdffe", "0x69f1"
+    ],
+    "expect": {
+      "pc": "0x00c00028",
+      "psr": "0x00000002",
+      "r": {
+        "1": "0xffffff9f",
+        "2": "0x12345678",
+        "3": "0x00010040",
+        "4": "0xffffff80",
+        "5": "0xedcba987"
+      },
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "extended_macro_xcall",
+    "description": "GNU33 xcall sign32 macro expands to two EXT prefixes plus call and pushes the return PC",
+    "steps": 6,
+    "asm": [
+      "ext 4",
+      "ld.w %r15,0",
+      "ld.w %sp,%r15",
+      "xcall 0x400000"
+    ],
+    "words": ["0xc004", "0x6c0f", "0xa0f1", "0xc008", "0xc000", "0x1c00"],
+    "dump_memory": [{"address": "0x000000fc", "length": 4}],
+    "expect": {
+      "pc": "0x0100000e",
+      "psr": "0x00000000",
+      "sp": "0x000000fc",
+      "memory": [{"address": "0x000000fc", "bytes": ["0x10", "0x00", "0xc0", "0x00"]}],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "extended_macro_xcall_d",
+    "description": "GNU33 xcall.d sign32 macro executes one delay-slot instruction before the far call target",
+    "steps": 7,
+    "asm": [
+      "ext 4",
+      "ld.w %r15,0",
+      "ld.w %sp,%r15",
+      "xcall.d 0x400000",
+      "ld.w %r1,0x12"
+    ],
+    "words": ["0xc004", "0x6c0f", "0xa0f1", "0xc008", "0xc000", "0x1d00", "0x6d21"],
+    "dump_memory": [{"address": "0x000000fc", "length": 4}],
+    "expect": {
+      "pc": "0x0100000e",
+      "psr": "0x00000000",
+      "sp": "0x000000fc",
+      "r": {"1": "0x00000012"},
+      "memory": [{"address": "0x000000fc", "bytes": ["0x12", "0x00", "0xc0", "0x00"]}],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "extended_macro_ald",
+    "description": "GNU33 ald.* advanced macros resolve linker symbols into EXT-backed DP-relative load/store forms",
+    "steps": 18,
+    "linker_symbols": {
+      "DATA0": "0x120",
+      "DATA1": "0x124",
+      "DATA2": "0x126"
+    },
+    "asm": [
+      "ld.w %r2,0x12",
+      "ald.w [DATA0],%r2",
+      "ald.w %r3,[DATA0]",
+      "ld.w %r4,-1",
+      "ald.b [DATA1],%r4",
+      "ald.ub %r5,[DATA1]",
+      "ald.b %r7,[DATA1]",
+      "ald.h [DATA2],%r4",
+      "ald.uh %r6,[DATA2]",
+      "ald.h %r8,[DATA2]"
+    ],
+    "words": [
+      "0x6d22", "0xc004", "0xfe02", "0xc004",
+      "0xf203", "0x6ff4", "0xc004", "0xf644",
+      "0xc004", "0xe645", "0xc004", "0xe247",
+      "0xc004", "0xfa64", "0xc004", "0xee66",
+      "0xc004", "0xea68"
+    ],
+    "dump_memory": [
+      {"address": "0x00000120", "length": 4},
+      {"address": "0x00000124", "length": 1},
+      {"address": "0x00000126", "length": 2}
+    ],
+    "expect": {
+      "pc": "0x00c00028",
+      "psr": "0x00000001",
+      "r": {
+        "2": "0x00000012",
+        "3": "0x00000012",
+        "4": "0xffffffff",
+        "5": "0x000000ff",
+        "6": "0x0000ffff",
+        "7": "0xffffffff",
+        "8": "0xffffffff"
+      },
+      "memory": [
+        {"address": "0x00000120", "bytes": ["0x12", "0x00", "0x00", "0x00"]},
+        {"address": "0x00000124", "bytes": ["0xff"]},
+        {"address": "0x00000126", "bytes": ["0xff", "0xff"]}
+      ],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "firmware_macro_alu_operands",
+    "description": "Real NAND firmware macro-immediate forms for xadd/xsub/xand/xoor/xcmp",
+    "steps": 29,
+    "asm": [
+      "ld.w %r0,0",
+      "xadd %r0,0x200",
+      "ld.w %r1,0",
+      "xadd %r1,0x2060",
+      "xld.w %r5,0x200",
+      "xsub %r5,0xe0",
+      "ld.w %r4,-1",
+      "xand %r4,0xb0000000",
+      "ld.w %r8,0",
+      "xoor %r8,0x80000000",
+      "ld.w %r9,-1",
+      "xand %r9,0xffffffef",
+      "xld.w %r3,0xff",
+      "xcmp %r3,0xff",
+      "xld.w %r6,0x20",
+      "xcmp %r6,0x23ffff"
+    ],
+    "words": [
+      "0x6c00", "0xc008", "0x6000", "0x6c01",
+      "0xc081", "0x6201", "0xc008", "0x6c05",
+      "0xc003", "0x6605", "0x6ff4", "0xd600",
+      "0xc000", "0x7004", "0x6c08", "0xd000",
+      "0xc000", "0x7408", "0x6ff9", "0x72f9",
+      "0xc003", "0x6ff3", "0xc003", "0x6bf3",
+      "0xc000", "0x6e06", "0xc004", "0xcfff",
+      "0x6bf6"
+    ],
+    "expect": {
+      "pc": "0x00c0003e",
+      "psr": "0x00000009",
+      "r": {
+        "0": "0x00000200",
+        "1": "0x00002060",
+        "3": "0x000000ff",
+        "4": "0xb0000000",
+        "5": "0x00000120",
+        "6": "0x00000020",
+        "8": "0x80000000",
+        "9": "0xffffffef"
+      },
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "firmware_macro_xcall_backward",
+    "description": "Real NAND firmware negative xcall form preserves the pushed return PC",
+    "steps": 5,
+    "asm": [
+      "ext 4",
+      "ld.w %r15,0",
+      "ld.w %sp,%r15",
+      "xcall 0xfffffea2"
+    ],
+    "words": ["0xc004", "0x6c0f", "0xa0f1", "0xdfff", "0x1c51"],
+    "dump_memory": [{"address": "0x000000fc", "length": 4}],
+    "expect": {
+      "pc": "0x00bffeae",
+      "psr": "0x00000000",
+      "sp": "0x000000fc",
+      "memory": [{"address": "0x000000fc", "bytes": ["0x0e", "0x00", "0xc0", "0x00"]}],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "firmware_macro_xcall_d_backward",
+    "description": "Real NAND firmware negative xcall.d form executes its delay slot before branching",
+    "steps": 6,
+    "asm": [
+      "ext 4",
+      "ld.w %r15,0",
+      "ld.w %sp,%r15",
+      "xcall.d 0xffff744e",
+      "ld.w %r1,0x12"
+    ],
+    "words": ["0xc004", "0x6c0f", "0xa0f1", "0xdfba", "0x1d27", "0x6d21"],
+    "dump_memory": [{"address": "0x000000fc", "length": 4}],
+    "expect": {
+      "pc": "0x00bf745a",
+      "psr": "0x00000000",
+      "sp": "0x000000fc",
+      "r": {"1": "0x00000012"},
+      "memory": [{"address": "0x000000fc", "bytes": ["0x10", "0x00", "0xc0", "0x00"]}],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "firmware_macro_xcall_d_positive",
+    "description": "Real NAND firmware positive one-EXT xcall.d form executes its delay slot before branching",
+    "steps": 6,
+    "asm": [
+      "ext 4",
+      "ld.w %r15,0",
+      "ld.w %sp,%r15",
+      "xcall.d 0x7fe2",
+      "ld.w %r1,0x14"
+    ],
+    "words": ["0xc004", "0x6c0f", "0xa0f1", "0xc03f", "0x1df1", "0x6d41"],
+    "dump_memory": [{"address": "0x000000fc", "length": 4}],
+    "expect": {
+      "pc": "0x00c07fee",
+      "psr": "0x00000000",
+      "sp": "0x000000fc",
+      "r": {"1": "0x00000014"},
+      "memory": [{"address": "0x000000fc", "bytes": ["0x10", "0x00", "0xc0", "0x00"]}],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "firmware_xld_register_offsets",
+    "description": "Real NAND firmware xld.* register-relative load/store forms with large EXT offsets",
+    "steps": 19,
+    "asm": [
+      "ld.w %r15,0",
+      "ld.w %r4,0x12",
+      "xld.b [%r15+0x1340],%r4",
+      "xld.ub %r5,[%r15+0x1340]",
+      "xld.b %r6,[%r15+0x1340]",
+      "ld.w %r4,-1",
+      "xld.h [%r15+0x1348],%r4",
+      "xld.uh %r7,[%r15+0x1348]",
+      "xld.h %r8,[%r15+0x1348]",
+      "xld.w [%r15+0x134c],%r4",
+      "xld.w %r9,[%r15+0x134c]"
+    ],
+    "words": [
+      "0x6c0f", "0x6d24", "0xd340", "0x34f4",
+      "0xd340", "0x24f5", "0xd340", "0x20f6",
+      "0x6ff4", "0xd348", "0x38f4", "0xd348",
+      "0x2cf7", "0xd348", "0x28f8", "0xd34c",
+      "0x3cf4", "0xd34c", "0x30f9"
+    ],
+    "dump_memory": [
+      {"address": "0x00001340", "length": 1},
+      {"address": "0x00001348", "length": 2},
+      {"address": "0x0000134c", "length": 4}
+    ],
+    "expect": {
+      "pc": "0x00c0002a",
+      "psr": "0x00000001",
+      "r": {
+        "4": "0xffffffff",
+        "5": "0x00000012",
+        "6": "0x00000012",
+        "7": "0x0000ffff",
+        "8": "0xffffffff",
+        "9": "0xffffffff",
+        "15": "0x00000000"
+      },
+      "memory": [
+        {"address": "0x00001340", "bytes": ["0x12"]},
+        {"address": "0x00001348", "bytes": ["0xff", "0xff"]},
+        {"address": "0x0000134c", "bytes": ["0xff", "0xff", "0xff", "0xff"]}
+      ],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "firmware_xbit_register_offsets",
+    "description": "Real NAND firmware xbit register-relative bit operations with a large EXT offset",
+    "steps": 13,
+    "asm": [
+      "xld.w %r5,0x200",
+      "ld.w %r1,0",
+      "xld.b [%r5+0x273],%r1",
+      "xbset [%r5+0x273],0x6",
+      "xbclr [%r5+0x273],0x6",
+      "xbnot [%r5+0x273],0x1",
+      "xbtst [%r5+0x273],0x1"
+    ],
+    "words": [
+      "0xc008", "0x6c05", "0x6c01", "0xc273",
+      "0x3451", "0xc273", "0xb056", "0xc273",
+      "0xac56", "0xc273", "0xb451", "0xc273",
+      "0xa851"
+    ],
+    "dump_memory": [{"address": "0x00000473", "length": 1}],
+    "expect": {
+      "pc": "0x00c0001e",
+      "psr": "0x00000000",
+      "r": {
+        "1": "0x00000000",
+        "5": "0x00000200"
+      },
+      "memory": [{"address": "0x00000473", "bytes": ["0x02"]}],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "call_ret_stack",
+    "description": "register call/ret push and pop the return PC through SP",
+    "steps": 7,
+    "asm": [
+      "ext 4",
+      "ld.w %r15,0",
+      "ld.w %sp,%r15",
+      "call 0x3",
+      "ld.w %r4,3",
+      "nop",
+      "ld.w %r3,7",
+      "ret"
+    ],
+    "words": ["0xc004", "0x6c0f", "0xa0f1", "0x1c03", "0x6c34", "0x0000", "0x6c73", "0x0640"],
+    "dump_memory": [{"address": "0x000000fc", "length": 4}],
+    "expect": {
+      "pc": "0x00c0000e",
+      "sp": "0x00000100",
+      "r": {"3": "0x00000007", "4": "0x00000003"},
+      "memory": [{"address": "0x000000fc", "bytes": ["0x0c", "0x00", "0xc0", "0x00"]}],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "push_pop_macclr",
+    "description": "single register push/pop round-trips through SP and macclr clears AHR:ALR",
+    "steps": 9,
+    "asm": [
+      "ext 4",
+      "ld.w %r15,0",
+      "ld.w %sp,%r15",
+      "ld.w %r2,0x12",
+      "ld.w %alr,%r2",
+      "ld.w %ahr,%r2",
+      "push %r2",
+      "macclr",
+      "pop %r3"
+    ],
+    "words": ["0xc004", "0x6c0f", "0xa0f1", "0x6d22", "0xa022", "0xa023", "0x0012", "0x0190", "0x0053"],
+    "dump_memory": [{"address": "0x000000fc", "length": 4}],
+    "expect": {
+      "pc": "0x00c00016",
+      "psr": "0x00000000",
+      "sp": "0x00000100",
+      "r": {"2": "0x00000012", "3": "0x00000012"},
+      "alr": "0x00000000",
+      "ahr": "0x00000000",
+      "memory": [{"address": "0x000000fc", "bytes": ["0x12", "0x00", "0x00", "0x00"]}],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "dp_special_register",
+    "description": "ld.w special register moves preserve the default data pointer",
+    "steps": 4,
+    "asm": [
+      "ext 4",
+      "ld.w %r1,0",
+      "ld.w %dp,%r1",
+      "ld.w %r2,%dp"
+    ],
+    "words": ["0xc004", "0x6c01", "0xa019", "0xa492"],
+    "expect": {
+      "pc": "0x00c0000c",
+      "psr": "0x00000000",
+      "dp": "0x00000100",
+      "r": {"1": "0x00000100", "2": "0x00000100"},
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "add_dp",
+    "description": "add rd,dp adds the default data pointer and EXT forms DP plus an immediate displacement",
+    "steps": 7,
+    "asm": [
+      "ext 4",
+      "ld.w %r1,0",
+      "ld.w %dp,%r1",
+      "ld.w %r2,0x10",
+      "add %r2,%dp",
+      "ext 0x24",
+      "add %r3,%dp"
+    ],
+    "words": ["0xc004", "0x6c01", "0xa019", "0x6d02", "0x0352", "0xc024", "0x0353"],
+    "expect": {
+      "pc": "0x00c00012",
+      "psr": "0x00000000",
+      "dp": "0x00000100",
+      "r": {
+        "1": "0x00000100",
+        "2": "0x00000110",
+        "3": "0x00000124"
+      },
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "delayed_branch_slot",
+    "description": "taken jreq.d executes one delay-slot instruction before applying the target",
+    "steps": 5,
+    "asm": [
+      "ld.w %r1,0",
+      "cmp  %r1,0",
+      "jreq.d 0x3",
+      "ld.w %r2,1",
+      "ld.w %r3,9",
+      "ld.w %r2,2"
+    ],
+    "words": ["0x6c01", "0x6801", "0x1903", "0x6c12", "0x6c93", "0x6c22"],
+    "expect": {
+      "pc": "0x00c00010",
+      "psr": "0x00000000",
+      "r": {"1": "0x00000000", "2": "0x00000002", "3": "0x00000000"},
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "multiply_signed_word",
+    "description": "signed word multiply writes AHR:ALR",
+    "steps": 3,
+    "asm": [
+      "ld.w %r1,-1",
+      "ld.w %r2,3",
+      "mlt.w %r1,%r2"
+    ],
+    "words": ["0x6ff1", "0x6c32", "0xaa21"],
+    "expect": {
+      "pc": "0x00c0000a",
+      "r": {"1": "0xffffffff", "2": "0x00000003"},
+      "alr": "0xfffffffd",
+      "ahr": "0xffffffff",
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "mlt_hw_mac1",
+    "description": "mlt.hw and mac1.w update AHR:ALR with signed products",
+    "steps": 8,
+    "asm": [
+      "ld.w %r1,-2",
+      "ext 0x400",
+      "ld.w %r2,0",
+      "mlt.hw %r1,%r2",
+      "ld.w %r3,7",
+      "ld.w %r4,-1",
+      "ld.w %r5,5",
+      "mac1.w %r4,%r5"
+    ],
+    "words": ["0x6fe1", "0xc400", "0x6c02", "0xa321", "0x6c73", "0x6ff4", "0x6c55", "0xb354"],
+    "expect": {
+      "pc": "0x00c00014",
+      "psr": "0x00000000",
+      "r": {
+        "1": "0xfffffffe",
+        "2": "0x00010000",
+        "3": "0x00000007",
+        "4": "0xffffffff",
+        "5": "0x00000005"
+      },
+      "alr": "0xfffdfffb",
+      "ahr": "0xffffffff",
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "swaph_psrset",
+    "description": "swaph swaps halfwords and psrset updates PSR bits",
+    "steps": 3,
+    "asm": [
+      "ld.w %r1,0x12",
+      "swaph %r2,%r1",
+      "psrset 4"
+    ],
+    "words": ["0x6d21", "0x9a12", "0xbf44"],
+    "expect": {
+      "pc": "0x00c0000a",
+      "psr": "0x00000010",
+      "r": {"1": "0x00000012", "2": "0x00120000"},
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "shift_rotate_swap_mirror",
+    "description": "Class-4 shift, rotate, swap, and mirror helper forms match GNU33 encodings",
+    "steps": 16,
+    "asm": [
+      "ld.w %r1,1",
+      "sll %r1,3",
+      "sla %r1,1",
+      "srl %r1,2",
+      "ld.w %r2,-4",
+      "sra %r2,1",
+      "ld.w %r3,1",
+      "rr %r3,1",
+      "rl %r3,1",
+      "ld.w %r4,0x12",
+      "swap %r5,%r4",
+      "mirror %r6,%r4",
+      "ld.w %r7,0x12",
+      "rr %r7,16",
+      "ld.w %r8,0x12",
+      "rl %r8,16"
+    ],
+    "words": [
+      "0x6c11", "0x8c31", "0x9411", "0x8821",
+      "0x6fc2", "0x9012", "0x6c13", "0x9813",
+      "0x9c13", "0x6d24", "0x9245", "0x9646",
+      "0x6d27", "0x3307", "0x6d28", "0x3708"
+    ],
+    "expect": {
+      "pc": "0x00c00024",
+      "psr": "0x00000000",
+      "r": {
+        "1": "0x00000004",
+        "2": "0xfffffffe",
+        "3": "0x00000001",
+        "4": "0x00000012",
+        "5": "0x12000000",
+        "6": "0x00000048",
+        "7": "0x00120000",
+        "8": "0x00120000"
+      },
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "saturation_bounds",
+    "description": "signed and unsigned saturation forms clamp byte/halfword values and use flags for word forms",
+    "steps": 13,
+    "asm": [
+      "ext 2",
+      "ld.w %r1,0",
+      "sat.b %r2,%r1",
+      "ld.w %r3,-1",
+      "sat.ub %r4,%r3",
+      "ext 0x200",
+      "ld.w %r5,0",
+      "sat.h %r6,%r5",
+      "sat.uh %r7,%r3",
+      "sat.w %r8,%r3",
+      "sat.uw %r9,%r3",
+      "sat.w %r10,%r1",
+      "sat.uw %r11,%r1"
+    ],
+    "words": [
+      "0xc002", "0x6c01", "0x9e12", "0x6ff3", "0x9f34", "0xc200", "0x6c05",
+      "0xb656", "0xb737", "0xbd38", "0xbe39", "0xbd1a", "0xbe1b"
+    ],
+    "expect": {
+      "pc": "0x00c0001e",
+      "psr": "0x00000000",
+      "r": {
+        "1": "0x00000080",
+        "2": "0x0000007f",
+        "3": "0xffffffff",
+        "4": "0x00000000",
+        "5": "0x00008000",
+        "6": "0x00007fff",
+        "7": "0x00000000",
+        "8": "0xffffffff",
+        "9": "0xffffffff",
+        "10": "0x00000080",
+        "11": "0x00000080"
+      },
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "mac_signed_halfwords",
+    "description": "mac consumes a count and two halfword streams from consecutive registers",
+    "steps": 18,
+    "asm": [
+      "ext 4",
+      "ld.w %r2,0",
+      "ext 4",
+      "ld.w %r3,0x20",
+      "ld.w %r4,2",
+      "ld.h [%r2]+,%r4",
+      "ld.w %r4,-3",
+      "ld.h [%r2]+,%r4",
+      "ld.w %r5,4",
+      "ld.h [%r3]+,%r5",
+      "ld.w %r5,5",
+      "ld.h [%r3]+,%r5",
+      "ext 4",
+      "ld.w %r2,0",
+      "ext 4",
+      "ld.w %r3,0x20",
+      "ld.w %r1,2",
+      "mac %r1"
+    ],
+    "words": [
+      "0xc004", "0x6c02", "0xc004", "0x6e03",
+      "0x6c24", "0x3924", "0x6fd4", "0x3924",
+      "0x6c45", "0x3935", "0x6c55", "0x3935",
+      "0xc004", "0x6c02", "0xc004", "0x6e03",
+      "0x6c21", "0xb210"
+    ],
+    "dump_memory": [
+      {"address": "0x00000100", "length": 4},
+      {"address": "0x00000120", "length": 4}
+    ],
+    "expect": {
+      "pc": "0x00c00028",
+      "psr": "0x00000000",
+      "r": {
+        "1": "0x00000000",
+        "2": "0x00000104",
+        "3": "0x00000124",
+        "4": "0xfffffffd",
+        "5": "0x00000005"
+      },
+      "alr": "0xfffffff9",
+      "ahr": "0xffffffff",
+      "memory": [
+        {"address": "0x00000100", "bytes": ["0x02", "0x00", "0xfd", "0xff"]},
+        {"address": "0x00000120", "bytes": ["0x04", "0x00", "0x05", "0x00"]}
+      ],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "retd_debug_stack",
+    "description": "retd restores R0 and PC from the fixed debug stack slots",
+    "steps": 11,
+    "asm": [
+      "ext 0x18",
+      "ext 0",
+      "ld.w %r1,0x18",
+      "ld.w %r2,8",
+      "ld.w [%r2],%r1",
+      "ld.w %r3,0x15",
+      "ld.w %r4,0xc",
+      "ld.w [%r4],%r3",
+      "ld.w %r0,1",
+      "retd",
+      "ld.w %r5,7"
+    ],
+    "words": [
+      "0xc018", "0xc000", "0x6d81", "0x6c82",
+      "0x3c21", "0x6d53", "0x6cc4", "0x3c43",
+      "0x6c10", "0x0440", "0x6c75"
+    ],
+    "dump_memory": [
+      {"address": "0x00000008", "length": 8}
+    ],
+    "expect": {
+      "pc": "0x00c0001a",
+      "psr": "0x00000000",
+      "r": {
+        "0": "0x00000015",
+        "1": "0x00c00018",
+        "2": "0x00000008",
+        "3": "0x00000015",
+        "4": "0x0000000c",
+        "5": "0x00000007"
+      },
+      "memory": [
+        {"address": "0x00000008", "bytes": ["0x18", "0x00", "0xc0", "0x00", "0x15", "0x00", "0x00", "0x00"]}
+      ],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "retm_interrupt_stack",
+    "description": "retm restores PSR and PC from an interrupt-style stack frame",
+    "steps": 12,
+    "asm": [
+      "ext 4",
+      "ld.w %r15,0",
+      "ld.w %sp,%r15",
+      "ext 0x18",
+      "ext 0",
+      "ld.w %r1,0x1c",
+      "ld.w %r2,0x18",
+      "ld.w [%r15],%r2",
+      "ext 4",
+      "ld.w [%r15],%r1",
+      "retm",
+      "ld.w %r3,1",
+      "ld.w %r4,2"
+    ],
+    "words": [
+      "0xc004", "0x6c0f", "0xa0f1", "0xc018",
+      "0xc000", "0x6dc1", "0x6d82", "0x3cf2",
+      "0xc004", "0x3cf1", "0x06c0", "0x6c13",
+      "0x6c24"
+    ],
+    "dump_memory": [
+      {"address": "0x00000100", "length": 8}
+    ],
+    "expect": {
+      "pc": "0x00c0001e",
+      "psr": "0x00000018",
+      "sp": "0x00000108",
+      "r": {
+        "1": "0x00c0001c",
+        "2": "0x00000018",
+        "3": "0x00000000",
+        "4": "0x00000002",
+        "15": "0x00000100"
+      },
+      "memory": [
+        {"address": "0x00000100", "bytes": ["0x18", "0x00", "0x00", "0x00", "0x1c", "0x00", "0xc0", "0x00"]}
+      ],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "divide_unsigned_word",
+    "description": "div0u plus 32 div1 steps divides ALR by a register",
+    "steps": 36,
+    "asm": [
+      "ld.w %r1,10",
+      "ld.w %alr,%r1",
+      "ld.w %r2,3",
+      "div0u %r2",
+      "div1 %r2 x32"
+    ],
+    "words": [
+      "0x6ca1", "0xa012", "0x6c32", "0x8f20",
+      "0x9320", "0x9320", "0x9320", "0x9320",
+      "0x9320", "0x9320", "0x9320", "0x9320",
+      "0x9320", "0x9320", "0x9320", "0x9320",
+      "0x9320", "0x9320", "0x9320", "0x9320",
+      "0x9320", "0x9320", "0x9320", "0x9320",
+      "0x9320", "0x9320", "0x9320", "0x9320",
+      "0x9320", "0x9320", "0x9320", "0x9320",
+      "0x9320", "0x9320", "0x9320", "0x9320"
+    ],
+    "expect": {
+      "pc": "0x00c0004c",
+      "psr": "0x00000000",
+      "r": {"1": "0x0000000a", "2": "0x00000003"},
+      "alr": "0x00000003",
+      "ahr": "0x00000001",
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "mac_word_stream",
+    "description": "mac.w consumes two signed word streams from consecutive registers",
+    "steps": 18,
+    "asm": [
+      "ext 4",
+      "ld.w %r2,0",
+      "ext 4",
+      "ld.w %r3,0x20",
+      "ld.w %r4,2",
+      "ld.w [%r2]+,%r4",
+      "ld.w %r4,-3",
+      "ld.w [%r2]+,%r4",
+      "ld.w %r5,4",
+      "ld.w [%r3]+,%r5",
+      "ld.w %r5,5",
+      "ld.w [%r3]+,%r5",
+      "ext 4",
+      "ld.w %r2,0",
+      "ext 4",
+      "ld.w %r3,0x20",
+      "ld.w %r1,2",
+      "mac.w %r1"
+    ],
+    "words": [
+      "0xc004", "0x6c02", "0xc004", "0x6e03",
+      "0x6c24", "0x3d24", "0x6fd4", "0x3d24",
+      "0x6c45", "0x3d35", "0x6c55", "0x3d35",
+      "0xc004", "0x6c02", "0xc004", "0x6e03",
+      "0x6c21", "0x0111"
+    ],
+    "dump_memory": [
+      {"address": "0x00000100", "length": 8},
+      {"address": "0x00000120", "length": 8}
+    ],
+    "expect": {
+      "pc": "0x00c00028",
+      "psr": "0x00000000",
+      "r": {
+        "1": "0x00000000",
+        "2": "0x00000108",
+        "3": "0x00000128",
+        "4": "0xfffffffd",
+        "5": "0x00000005"
+      },
+      "alr": "0xfffffff9",
+      "ahr": "0xffffffff",
+      "memory": [
+        {"address": "0x00000100", "bytes": ["0x02", "0x00", "0x00", "0x00", "0xfd", "0xff", "0xff", "0xff"]},
+        {"address": "0x00000120", "bytes": ["0x04", "0x00", "0x00", "0x00", "0x05", "0x00", "0x00", "0x00"]}
+      ],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "div_word_forms",
+    "description": "divu.w and div.w divide ALR by a register in one instruction",
+    "steps": 8,
+    "asm": [
+      "ld.w %r1,10",
+      "ld.w %alr,%r1",
+      "ld.w %r2,3",
+      "divu.w %r2",
+      "ld.w %r4,-10",
+      "ld.w %alr,%r4",
+      "ld.w %r3,3",
+      "div.w %r3"
+    ],
+    "words": [
+      "0x6ca1", "0xa012", "0x6c32", "0x0212",
+      "0x6f64", "0xa042", "0x6c33", "0x0253"
+    ],
+    "expect": {
+      "pc": "0x00c00014",
+      "psr": "0x00000040",
+      "r": {
+        "1": "0x0000000a",
+        "2": "0x00000003",
+        "3": "0x00000003",
+        "4": "0xfffffff6"
+      },
+      "alr": "0xfffffffd",
+      "ahr": "0xffffffff",
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "dp_relative_adv_load_store",
+    "description": "C33 ADV DP-relative load/store forms access memory through DP",
+    "steps": 15,
+    "asm": [
+      "ext 4",
+      "ld.w %r1,0",
+      "ld.w %dp,%r1",
+      "ld.w %r2,0x12",
+      "ld.w [%dp+4],%r2",
+      "ld.w %r3,[%dp+4]",
+      "ld.w %r4,-1",
+      "ld.b [%dp+31],%r4",
+      "ld.b %r5,[%dp+31]",
+      "ld.h [%dp+11],%r4",
+      "ld.h %r6,[%dp+11]",
+      "ext 1",
+      "ld.w [%dp+0],%r2",
+      "ext 1",
+      "ld.w %r7,[%dp+0]"
+    ],
+    "words": [
+      "0xc004", "0x6c01", "0xa019", "0x6d22",
+      "0xfc42", "0xf043", "0x6ff4", "0xf5f4",
+      "0xe1f5", "0xf8b4", "0xe8b6", "0xc001",
+      "0xfc02", "0xc001", "0xf007"
+    ],
+    "dump_memory": [
+      {"address": "0x00000110", "length": 4},
+      {"address": "0x00000116", "length": 2},
+      {"address": "0x0000011f", "length": 1},
+      {"address": "0x00000140", "length": 4}
+    ],
+    "expect": {
+      "pc": "0x00c00022",
+      "psr": "0x00000000",
+      "dp": "0x00000100",
+      "r": {
+        "1": "0x00000100",
+        "2": "0x00000012",
+        "3": "0x00000012",
+        "4": "0xffffffff",
+        "5": "0xffffffff",
+        "6": "0xffffffff",
+        "7": "0x00000012"
+      },
+      "memory": [
+        {"address": "0x00000110", "bytes": ["0x12", "0x00", "0x00", "0x00"]},
+        {"address": "0x00000116", "bytes": ["0xff", "0xff"]},
+        {"address": "0x0000011f", "bytes": ["0xff"]},
+        {"address": "0x00000140", "bytes": ["0x12", "0x00", "0x00", "0x00"]}
+      ],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "coprocessor_forms",
+    "description": "Coprocessor register moves, ld.cf, and do.c use the C33 PE opcode forms",
+    "steps": 9,
+    "asm": [
+      "ld.w %r1,0x12",
+      "ld.c 3,%r1",
+      "ld.w %r2,0",
+      "ld.c %r2,3",
+      "psrset 0",
+      "psrset 3",
+      "psrset 4",
+      "ld.cf",
+      "do.c 0x2a"
+    ],
+    "words": [
+      "0x6d21", "0xb531", "0x6c02", "0xb132",
+      "0xbf40", "0xbf43", "0xbf44", "0x01d0",
+      "0xbf2a"
+    ],
+    "expect": {
+      "pc": "0x00c00016",
+      "psr": "0x00000010",
+      "r": {
+        "1": "0x00000012",
+        "2": "0x00000012"
+      },
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "repeat_loop_forms",
+    "description": "Single-instruction repeat and register-address loop repeat instruction ranges",
+    "steps": 17,
+    "asm": [
+      "ld.w %r1,2",
+      "repeat %r1",
+      "add %r2,1",
+      "repeat 1",
+      "add %r3,1",
+      "ld.w %r4,1",
+      "ld.w %r5,%pc",
+      "add %r5,6",
+      "loop %r4,%r5",
+      "add %r6,1",
+      "add %r7,1",
+      "ld.w %r8,9"
+    ],
+    "words": [
+      "0x6c21", "0x0291", "0x6012", "0x02d1",
+      "0x6013", "0x6c14", "0xa4f5", "0x6065",
+      "0xb954", "0x6016", "0x6017", "0x6c98"
+    ],
+    "expect": {
+      "pc": "0x00c0001c",
+      "psr": "0x00000000",
+      "r": {
+        "1": "0x00000002",
+        "2": "0x00000003",
+        "3": "0x00000002",
+        "4": "0x00000001",
+        "5": "0x00c00018",
+        "6": "0x00000002",
+        "7": "0x00000002",
+        "8": "0x00000009"
+      },
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "loop_immediate_forms",
+    "description": "GNU33 loop rc,imm4 and loop imm4,imm4 repeat inclusive immediate instruction ranges",
+    "steps": 14,
+    "asm": [
+      "ld.w %r1,1",
+      "loop %r1,2",
+      "add %r2,1",
+      "add %r3,1",
+      "add %r4,1",
+      "loop 1,1",
+      "add %r5,1",
+      "add %r6,1",
+      "ld.w %r7,9"
+    ],
+    "words": [
+      "0x6c11", "0xba21", "0x6012", "0x6013",
+      "0x6014", "0xbb11", "0x6015", "0x6016",
+      "0x6c97"
+    ],
+    "expect": {
+      "pc": "0x00c00016",
+      "psr": "0x00000000",
+      "r": {
+        "1": "0x00000001",
+        "2": "0x00000002",
+        "3": "0x00000002",
+        "4": "0x00000002",
+        "5": "0x00000002",
+        "6": "0x00000002",
+        "7": "0x00000009"
+      },
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "jpr_relative_register",
+    "description": "jpr adds a register displacement to the current instruction PC",
+    "steps": 3,
+    "asm": [
+      "ld.w %r1,6",
+      "jpr %r1",
+      "ld.w %r2,1",
+      "ld.w %r3,2",
+      "ld.w %r2,3"
+    ],
+    "words": ["0x6c61", "0x02c1", "0x6c12", "0x6c23", "0x6c32"],
+    "expect": {
+      "pc": "0x00c0000e",
+      "psr": "0x00000000",
+      "r": {
+        "1": "0x00000006",
+        "2": "0x00000003",
+        "3": "0x00000000"
+      },
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "jpr_delayed_register",
+    "description": "jpr.d executes one delay-slot instruction before jumping to PC plus register displacement",
+    "steps": 4,
+    "asm": [
+      "ld.w %r1,6",
+      "jpr.d %r1",
+      "ld.w %r2,1",
+      "ld.w %r3,2",
+      "ld.w %r2,3"
+    ],
+    "words": ["0x6c61", "0x03c1", "0x6c12", "0x6c23", "0x6c32"],
+    "expect": {
+      "pc": "0x00c0000e",
+      "psr": "0x00000000",
+      "r": {
+        "1": "0x00000006",
+        "2": "0x00000003",
+        "3": "0x00000000"
+      },
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "advanced_special_register_moves",
+    "description": "advanced special register moves preserve LCO/USP/SSP latch values",
+    "steps": 7,
+    "asm": [
+      "ld.w %r1,0x12",
+      "ld.w %lco,%r1",
+      "ld.w %r2,%lco",
+      "ld.w %usp,%r1",
+      "ld.w %r3,%usp",
+      "ld.w %ssp,%r1",
+      "ld.w %r4,%ssp"
+    ],
+    "words": ["0x6d21", "0xa014", "0xa442", "0xa01d", "0xa4d3", "0xa01e", "0xa4e4"],
+    "expect": {
+      "pc": "0x00c00012",
+      "psr": "0x00000000",
+      "r": {
+        "1": "0x00000012",
+        "2": "0x00000012",
+        "3": "0x00000012",
+        "4": "0x00000012"
+      },
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "adv_ext_memory_forms",
+    "description": "ADV EXT register index and post-shift forms apply to register-indirect memory load/store",
+    "steps": 18,
+    "asm": [
+      "ld.w %r2,0x10",
+      "ld.w %r3,0x10",
+      "ld.w %r5,0x12",
+      "ext %r3",
+      "ld.w [%r2],%r5",
+      "ext %r3",
+      "ld.w %r1,[%r2]",
+      "ext %r3,sll,1",
+      "ld.w %r4,[%r2]",
+      "ld.w %r6,3",
+      "ext sll,2",
+      "ld.w [%r2],%r6",
+      "ld.w %r7,[%r2]",
+      "ld.w %r8,0x15",
+      "ext %r3",
+      "ld.w [%r2],%r8",
+      "ext %r3",
+      "ld.w %r9,[%r2]"
+    ],
+    "words": [
+      "0x6d02", "0x6d03", "0x6d25", "0x3f30",
+      "0x3c25", "0x3f30", "0x3021", "0x3f3d",
+      "0x3024", "0x6c36", "0x3b0e", "0x3c26",
+      "0x3027", "0x6d58", "0x3f30", "0x3c28",
+      "0x3f30", "0x3029"
+    ],
+    "dump_memory": [
+      {"address": "0x00000010", "length": 4},
+      {"address": "0x00000020", "length": 4}
+    ],
+    "expect": {
+      "pc": "0x00c00028",
+      "psr": "0x00000000",
+      "r": {
+        "1": "0x00000012",
+        "2": "0x00000010",
+        "3": "0x00000010",
+        "4": "0x00000024",
+        "5": "0x00000012",
+        "6": "0x00000003",
+        "7": "0x0000000c",
+        "8": "0x00000015",
+        "9": "0x00000015"
+      },
+      "memory": [
+        {"address": "0x00000010", "bytes": ["0x0c", "0x00", "0x00", "0x00"]},
+        {"address": "0x00000020", "bytes": ["0x15", "0x00", "0x00", "0x00"]}
+      ],
+      "unknown_accesses": 0
+    }
+  },
+  {
+    "name": "adv_ext_prefix_forms",
+    "description": "C33 ADV EXT register, post-shift, and conditional prefixes affect the following instruction",
+    "steps": 19,
+    "asm": [
+      "ld.w %r1,1",
+      "ld.w %r2,5",
+      "ld.w %r3,10",
+      "ext %r3",
+      "add %r1,%r2",
+      "ext sll,1",
+      "add %r1,%r2",
+      "ld.w %r4,1",
+      "cmp %r4,1",
+      "ext ne",
+      "add %r5,1",
+      "ext eq",
+      "add %r5,1",
+      "ext %r3",
+      "srl %r8,2",
+      "ext sll,1",
+      "srl %r8,1",
+      "ext %r3,sll,1",
+      "srl %r9,2"
+    ],
+    "words": [
+      "0x6c11", "0x6c52", "0x6ca3", "0x3f30",
+      "0x2221", "0x3b0d", "0x2221", "0x6c14",
+      "0x6814", "0x3bd0", "0x6015", "0x3bc0",
+      "0x6015", "0x3f30", "0x8828", "0x3b0d",
+      "0x8818", "0x3f3d", "0x8829"
+    ],
+    "expect": {
+      "pc": "0x00c0002a",
+      "psr": "0x00000000",
+      "r": {
+        "1": "0x00000028",
+        "2": "0x00000005",
+        "3": "0x0000000a",
+        "4": "0x00000001",
+        "5": "0x00000001",
+        "8": "0x00000002",
+        "9": "0x00000004"
+      },
+      "unknown_accesses": 0
+    }
+  }
+]
