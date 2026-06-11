@@ -52,6 +52,11 @@ struct VramImageDumpRequest {
   bool lcdc = false;
 };
 
+struct LiveStatusRequest {
+  std::string path;
+  std::uint32_t interval = 0;
+};
+
 struct Options {
   std::string rom_path;
   std::string elf_path;
@@ -67,6 +72,7 @@ struct Options {
   std::uint32_t trace_tail = 0;
   std::uint32_t pc_outside_after_hit = 0;
   int steps = 1000;
+  LiveStatusRequest live_status;
   bool has_entry = false;
   bool has_sdram_size = false;
   bool has_max_unknown_accesses = false;
@@ -107,6 +113,7 @@ void usage() {
                "              [--dump-vram-ppm FILE WIDTH HEIGHT BPP OFFSET]\n"
                "              [--dump-lcdc-bmp FILE WIDTH HEIGHT] (use 0 0 for LCDC size)\n"
                "              [--live-lcdc-bmp FILE WIDTH HEIGHT INTERVAL_STEPS] (use 0 0 for LCDC size)\n"
+               "              [--live-status-js FILE INTERVAL_STEPS]\n"
                "              [--load-nand-raw-boot ADDR FILE PAGE] [--nand-dump FILE] [rom.bin]\n";
 }
 
@@ -296,6 +303,14 @@ bool parse_args(int argc, char **argv, Options &options) {
         return false;
       }
       options.vram_image_dumps.push_back(std::move(dump));
+    } else if (arg == "--live-status-js") {
+      if (i + 2 >= argc) {
+        return false;
+      }
+      options.live_status.path = argv[++i];
+      if (!parse_u32(argv[++i], options.live_status.interval) || options.live_status.interval == 0) {
+        return false;
+      }
     } else if (arg == "--help" || arg == "-h") {
       return false;
     } else if (options.rom_path.empty()) {
@@ -312,7 +327,7 @@ bool parse_args(int argc, char **argv, Options &options) {
   }
   return !options.rom_path.empty() || !options.elf_path.empty() || !options.ram_loads.empty() ||
          !options.nand_boot_loads.empty() || !options.nand_raw_boot_loads.empty() ||
-         !options.vram_image_dumps.empty();
+         !options.vram_image_dumps.empty() || !options.live_status.path.empty();
 }
 
 void dump_state(const c33::CpuState &state) {
@@ -733,6 +748,109 @@ bool load_nand_raw_boot(c33::Bus &bus, const NandBootLoadRequest &load, std::str
   return copy_bytes_to_ram(bus, load.address, bytes, error);
 }
 
+std::string hex_string(std::uint32_t value, unsigned width) {
+  char buffer[16] = {};
+  std::snprintf(buffer, sizeof(buffer), "0x%0*x", static_cast<int>(width), value);
+  return buffer;
+}
+
+bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64_t executed_steps,
+                          const LiveStatusRequest &request, std::string &error) {
+  static constexpr std::uint32_t kLcdcHorizontalPanelSize = 0x00380042u;
+  static constexpr std::uint32_t kLcdcVerticalPanelSize = 0x0038004cu;
+  static constexpr std::uint32_t kLcdcMode0 = 0x00380200u;
+  static constexpr std::uint32_t kLcdcMode1 = 0x00380202u;
+  static constexpr std::uint32_t kLcdcScreenStart = 0x00380210u;
+
+  const auto hsize = static_cast<std::uint32_t>(bus.read16(kLcdcHorizontalPanelSize) & 0x007fu);
+  const auto vsize = static_cast<std::uint32_t>(bus.read16(kLcdcVerticalPanelSize) & 0x03ffu);
+  const auto mode0 = bus.read16(kLcdcMode0);
+  const auto mode1 = bus.read16(kLcdcMode1);
+  const auto screen_start = bus.read16(kLcdcScreenStart);
+  const auto bpp_bits = static_cast<std::uint32_t>(mode0 & 0x0007u);
+  std::uint32_t bpp = 0;
+  switch (bpp_bits) {
+  case 0u:
+    bpp = 1;
+    break;
+  case 1u:
+    bpp = 2;
+    break;
+  case 2u:
+    bpp = 4;
+    break;
+  case 3u:
+    bpp = 8;
+    break;
+  case 4u:
+    bpp = 12;
+    break;
+  case 5u:
+    bpp = 16;
+    break;
+  default:
+    bpp = 0;
+    break;
+  }
+
+  const auto unknown_total =
+      static_cast<std::uint64_t>(bus.unknown_accesses().size()) + bus.suppressed_unknown_access_count();
+  const bool external_vram = (screen_start & 0x8000u) != 0;
+  const auto saddr = static_cast<std::uint32_t>(screen_start & 0x7fffu);
+  const auto source_offset = external_vram ? saddr * 32u : saddr * 2u;
+  const char *status = state.faulted ? "faulted" : (state.halted ? "halted" : "running");
+
+  std::FILE *file = std::fopen(request.path.c_str(), "wb");
+  if (!file) {
+    error = "failed to open live status output: " + request.path;
+    return false;
+  }
+
+  const auto write_ok = std::fprintf(
+                            file,
+                            "window.C33EMU_STATUS = {\n"
+                            "  version: 1,\n"
+                            "  status: \"%s\",\n"
+                            "  executedSteps: %llu,\n"
+                            "  cycles: %llu,\n"
+                            "  pc: \"%s\",\n"
+                            "  psr: \"%s\",\n"
+                            "  sp: \"%s\",\n"
+                            "  halted: %s,\n"
+                            "  faulted: %s,\n"
+                            "  unknownAccesses: %llu,\n"
+                            "  lcdc: {\n"
+                            "    width: %u,\n"
+                            "    height: %u,\n"
+                            "    bpp: %u,\n"
+                            "    mode0: \"%s\",\n"
+                            "    mode1: \"%s\",\n"
+                            "    screenStart: \"%s\",\n"
+                            "    source: \"%s\",\n"
+                            "    sourceOffset: %u,\n"
+                            "    lutPass: %s,\n"
+                            "    blank: %s,\n"
+                            "    color: %s\n"
+                            "  }\n"
+                            "};\n",
+                            status, static_cast<unsigned long long>(executed_steps),
+                            static_cast<unsigned long long>(state.cycles), hex_string(state.pc, 8).c_str(),
+                            hex_string(state.psr.value(), 8).c_str(), hex_string(state.sp, 8).c_str(),
+                            state.halted ? "true" : "false", state.faulted ? "true" : "false",
+                            static_cast<unsigned long long>(unknown_total), (hsize + 1u) * 8u, vsize + 1u, bpp,
+                            hex_string(mode0, 4).c_str(), hex_string(mode1, 4).c_str(),
+                            hex_string(screen_start, 4).c_str(), external_vram ? "external SDRAM" : "internal VRAM",
+                            source_offset, (mode0 & 0x0010u) != 0 ? "true" : "false",
+                            (mode1 & 0x0100u) != 0 ? "true" : "false",
+                            (mode1 & 0x4000u) != 0 ? "true" : "false") >= 0;
+  const auto close_ok = std::fclose(file) == 0;
+  if (!write_ok || !close_ok) {
+    error = "failed to write live status output: " + request.path;
+    return false;
+  }
+  return true;
+}
+
 bool write_vram_image(c33::Bus &bus, const VramImageDumpRequest &dump, std::string &error) {
   static constexpr std::uint32_t kLcdcHorizontalPanelSize = 0x00380042u;
   static constexpr std::uint32_t kLcdcVerticalPanelSize = 0x0038004cu;
@@ -1076,8 +1194,13 @@ int main(int argc, char **argv) {
   std::vector<TraceTailEntry> trace_tail;
   std::size_t trace_tail_next = 0;
   bool pc_outside_armed = !options.has_pc_outside_after_hit;
+  std::uint64_t executed_steps = 0;
   if (options.trace_tail != 0) {
     trace_tail.reserve(options.trace_tail);
+  }
+  if (!options.live_status.path.empty() && !write_live_status_js(cpu.state(), bus, executed_steps, options.live_status, error)) {
+    std::cerr << error << "\n";
+    return 1;
   }
   for (int i = 0; i < options.steps && !cpu.state().halted && !cpu.state().faulted; ++i) {
     const auto pc = cpu.state().pc;
@@ -1102,11 +1225,15 @@ int main(int argc, char **argv) {
     }
     const auto unknown_before = unknown_total();
     const auto result = cpu.step();
+    executed_steps += 1;
     if (options.coverage) {
       record_coverage(coverage, result.opcode);
     }
     if (!result.ok) {
       std::cerr << result.diagnostic << "\n";
+      if (!options.live_status.path.empty()) {
+        write_live_status_js(cpu.state(), bus, executed_steps, options.live_status, error);
+      }
       if (options.state_json) {
         dump_state_json(cpu.state(), bus, options.memory_dumps, options.coverage ? &coverage : nullptr,
                         options.trace_tail != 0 ? &trace_tail : nullptr, trace_tail_next);
@@ -1122,12 +1249,17 @@ int main(int argc, char **argv) {
       break;
     }
 
-    const auto step_index = static_cast<std::uint64_t>(i) + 1ull;
     for (const auto &dump : options.vram_image_dumps) {
-      if (dump.live_interval == 0 || (step_index % dump.live_interval) != 0) {
+      if (dump.live_interval == 0 || (executed_steps % dump.live_interval) != 0) {
         continue;
       }
       if (!write_vram_image(bus, dump, error)) {
+        std::cerr << error << "\n";
+        return 1;
+      }
+    }
+    if (!options.live_status.path.empty() && (executed_steps % options.live_status.interval) == 0) {
+      if (!write_live_status_js(cpu.state(), bus, executed_steps, options.live_status, error)) {
         std::cerr << error << "\n";
         return 1;
       }
@@ -1139,6 +1271,10 @@ int main(int argc, char **argv) {
       std::cerr << error << "\n";
       return 1;
     }
+  }
+  if (!options.live_status.path.empty() && !write_live_status_js(cpu.state(), bus, executed_steps, options.live_status, error)) {
+    std::cerr << error << "\n";
+    return 1;
   }
 
   if (options.state_json) {

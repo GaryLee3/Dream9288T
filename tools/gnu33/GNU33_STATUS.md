@@ -201,8 +201,9 @@ C33L05 NAND boot notes from `C33L05_r10.pdf`:
   self-refresh `SELEN/SELDO` asserted. With `-LcdcBmp` or the compatibility
   `-VramBmp` parameter, it writes a BMP using the current LCDC bpp, panel
   size, screen-start, LUT, and blank settings. With `-LiveLcdcBmp`, it
-  periodically overwrites a BMP for `tools\nand\screen_preview.html`. The
-  script passes `--trace-tail 64`, so `tools\nand\stage\real_nand_smoke.json`
+  periodically overwrites a BMP for `tools\nand\screen_preview.html`; with
+  `-LiveStatusJs`, it also writes PC/cycle/LCDC status for the preview sidebar.
+  The script passes `--trace-tail 64`, so `tools\nand\stage\real_nand_smoke.json`
   records the final executed instruction tail.
 - The current real NAND 100,000,000-step smoke reaches SDRAM-loaded `KNL` code,
   passes the USB CPU FIFO self-test that previously branched to the firmware
@@ -214,7 +215,12 @@ C33L05 NAND boot notes from `C33L05_r10.pdf`:
   the `KNL` header, and the ECC model remains Samsung-compatible 1-bit. LCDC
   snapshots show a nonblank 240x160 4-level grayscale frame during the
   SDRAM-loaded loader path around 8M steps; the current endpoint leaves the
-  panel white.
+  panel white. A 256-entry trace tail shows SDRAM code returning from a copy
+  loop, then calling low RAM at `0x00000004`. The low-RAM helper writes `0x96`
+  to power-control protect register `0x4019E`, sets `HLT2OP` at
+  `0x40190.D3`, and executes `halt` at `0x00000056`; PC becomes
+  `0x00000058`, the following `ret`. This is an intentional HALT2 wait for a
+  reset/NMI/interrupt wakeup source, not a CPU fault.
 - Current boot0-to-boot1 smoke command:
 
 ```powershell
@@ -249,6 +255,7 @@ Current longer smoke command:
   --dump-mem 0x01000080:0x20 --dump-mem 0x000401e0:0x20 `
   --dump-lcdc-bmp tools\nand\stage\real_nand_lcdc_240x160.bmp 0 0 `
   --live-lcdc-bmp tools\nand\stage\live_lcdc.bmp 0 0 250000 `
+  --live-status-js tools\nand\stage\live_status.js 250000 `
   --entry 0 `
   --load-nand-boot-page 0 D:\Projects\9288T\epson\K9F2G08U0B-PCB0_20230524_215003.bin 0 `
   --nand-dump D:\Projects\9288T\epson\K9F2G08U0B-PCB0_20230524_215003.bin

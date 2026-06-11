@@ -19,6 +19,7 @@ boot0、boot1、loader、kernel 启动链路跑起来。当前 CPU 指令集已�
 - boot1：boot0 已验证会把 boot1 加载到 SRAM `0x00000200` 并跳转执行；boot1 在 `0x000002f8` 执行 `call %r4` 后离开 SRAM，当前目标 PC 为 `0x02608b60`。
 - loader / LCDC：真实 NAND 路径在约 8M step 时显示 240x160、4 级灰度启动画面，内容包含 `步步高`、`纳语霸 9288T`、`www.eebbk.com` 和加载进度条。
 - kernel / idle milestone：100,000,000 step smoke 会在 19,097,610 cycles 后停在 `PC=0x00000058`，`halted=true`，`faulted=false`，未知总线访问为 0，并能看到 `KNL ` 头与 SDRAM self-refresh 状态。
+- 正式屏幕预览：`tools\nand\screen_preview.html` 会显示 LCDC 画面，同时显示 PC、cycles、执行步数、halt/fault、未知访问计数和 LCDC 模式。
 
 ## 目录结构
 
@@ -139,6 +140,17 @@ powershell -ExecutionPolicy Bypass -File .\tools\nand\run_lcdc_preview.ps1 `
   -IntervalSteps 250000
 ```
 
+预览脚本还会生成 `tools\nand\stage\live_status.js`，用于在页面侧栏显示 CPU/LCDC 状态。直接运行完整路径并打开预览：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\nand\run_lcdc_preview.ps1 `
+  -Emulator .\build-scoop\c33emu.exe `
+  -Dump D:\Projects\9288T\epson\K9F2G08U0B-PCB0_20230524_215003.bin `
+  -Steps 100000000 `
+  -IntervalSteps 250000 `
+  -OpenPreview
+```
+
 LCDC 导出支持自动读取寄存器宽高：
 
 ```powershell
@@ -151,6 +163,31 @@ LCDC 导出支持自动读取寄存器宽高：
 
 当前真实 dump 的 LCDC 配置为 240x160，2bpp，LUT 灰阶显示。
 
+## 当前运行终点
+
+100,000,000 step 长跑不会耗尽步数；它在 18,889,445 条解释执行后进入 HALT：
+
+```text
+PC=0x00000058
+cycles=19097610
+halted=true
+faulted=false
+unknownAccesses=0
+```
+
+最后的 trace tail 显示，SDRAM 中的代码从 `0x020f49e6` 调用低 RAM 例程 `0x00000004`。该例程最后执行：
+
+```text
+0x00000050  ld.b [%r5],%r4   ; r4=0x96, 写 0x4019E，解锁电源/时钟保护
+0x00000054  bset [%r5],3     ; r5=0x40190，设置 HLT2OP
+0x00000056  halt
+0x00000058  ret              ; HALT 被中断唤醒后才会继续到这里
+```
+
+结合 C33L05 手册，`0x40190.D3 = HLT2OP`，写 1 后执行 `halt` 会进入 HALT2；HALT/HALT2 需要 reset、NMI 或允许的中断源唤醒。当前模拟器还没有完整的 ITC/定时器/按键等唤醒源，所以“卡点”是主动进入 HALT2 低功耗等待，而不是 CPU 指令错误或未知总线访问。
+
+同时 SDRAM self-refresh 状态已成立：`0x3A0206` 读到 `0x028f`，其中 `SELEN` 和 `SELDO` 均为 1。
+
 ## 重要说明
 
 - 先完成 CPU 指令集，再推进 NAND、LCDC 和外设；这是本项目的验证顺序。
@@ -162,5 +199,5 @@ LCDC 导出支持自动读取寄存器宽高：
 ## 下一步
 
 - 继续补齐更真实的外设行为，减少对 milestone smoke 的特化。
-- 继续分析 loader 之后的 kernel/应用层调度，定位最终白屏/idle 状态的真实原因。
+- 继续补 ITC、定时器、按键/端口或其它唤醒源，让 HALT2 后能够通过中断返回 `0x00000058` 后面的 `ret`，继续观察 kernel/应用层调度。
 - 为 LCDC 预览补更多模式：调色板检查、逐帧快照、VRAM 差分和导出 GIF/视频。

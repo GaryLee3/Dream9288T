@@ -8,6 +8,7 @@ param(
   [string]$VramBmp = "",
   [string]$LcdcBmp = "",
   [string]$LiveLcdcBmp = "",
+  [string]$LiveStatusJs = "",
   [int]$LiveIntervalSteps = 2000000
 )
 
@@ -41,6 +42,7 @@ $resolvedLcdcBmp = if ($LcdcBmp -ne "") {
   ""
 }
 $resolvedLiveLcdcBmp = if ($LiveLcdcBmp -ne "") { Resolve-RepoPath $LiveLcdcBmp } else { "" }
+$resolvedLiveStatusJs = if ($LiveStatusJs -ne "") { Resolve-RepoPath $LiveStatusJs } else { "" }
 
 if (-not (Test-Path -LiteralPath $resolvedEmulator)) {
   throw "emulator not found: $resolvedEmulator"
@@ -73,6 +75,10 @@ if ($resolvedLcdcBmp -ne "") {
 if ($resolvedLiveLcdcBmp -ne "") {
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $resolvedLiveLcdcBmp) | Out-Null
   $args += @("--live-lcdc-bmp", $resolvedLiveLcdcBmp, "0", "0", [string]$LiveIntervalSteps)
+}
+if ($resolvedLiveStatusJs -ne "") {
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $resolvedLiveStatusJs) | Out-Null
+  $args += @("--live-status-js", $resolvedLiveStatusJs, [string]$LiveIntervalSteps)
 }
 
 $stdout = & $resolvedEmulator @args
@@ -143,8 +149,11 @@ if ($resolvedLcdcBmp -ne "") {
 if ($resolvedLiveLcdcBmp -ne "" -and -not (Test-Path -LiteralPath $resolvedLiveLcdcBmp)) {
   throw "real NAND smoke did not write live LCDC BMP: $resolvedLiveLcdcBmp"
 }
+if ($resolvedLiveStatusJs -ne "" -and -not (Test-Path -LiteralPath $resolvedLiveStatusJs)) {
+  throw "real NAND smoke did not write live status JS: $resolvedLiveStatusJs"
+}
 
-Write-Host ("PASS real NAND smoke: pc={0} cycles={1} halted={2} faulted={3} KNL={4}{5}{6}{7} SDRAM_SELF_REFRESH=0x{8:x2}{9:x2} LCDC_BMP={10} LIVE_LCDC_BMP={11}" -f
+Write-Host ("PASS real NAND smoke: pc={0} cycles={1} halted={2} faulted={3} KNL={4}{5}{6}{7} SDRAM_SELF_REFRESH=0x{8:x2}{9:x2} LCDC_BMP={10} LIVE_LCDC_BMP={11} LIVE_STATUS_JS={12}" -f
   $state.pc,
   $state.cycles,
   $state.halted,
@@ -152,4 +161,5 @@ Write-Host ("PASS real NAND smoke: pc={0} cycles={1} halted={2} faulted={3} KNL=
   [char]$knlBytes[0], [char]$knlBytes[1], [char]$knlBytes[2], [char]$knlBytes[3],
   $sdramBytes[7], $sdramBytes[6],
   $(if ($resolvedLcdcBmp -ne "") { $resolvedLcdcBmp } else { "disabled" }),
-  $(if ($resolvedLiveLcdcBmp -ne "") { $resolvedLiveLcdcBmp } else { "disabled" }))
+  $(if ($resolvedLiveLcdcBmp -ne "") { $resolvedLiveLcdcBmp } else { "disabled" }),
+  $(if ($resolvedLiveStatusJs -ne "") { $resolvedLiveStatusJs } else { "disabled" }))

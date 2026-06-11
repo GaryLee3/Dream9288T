@@ -95,6 +95,50 @@
       background: #fbfbf8;
     }
 
+    .meter {
+      display: grid;
+      grid-template-columns: 96px 1fr;
+      gap: 7px 10px;
+      font-size: 13px;
+      line-height: 1.35;
+    }
+
+    .meter dt {
+      color: #62685d;
+    }
+
+    .meter dd {
+      margin: 0;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      color: #151713;
+      overflow-wrap: anywhere;
+    }
+
+    .badge {
+      width: fit-content;
+      min-width: 72px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      text-align: center;
+      font-family: "Segoe UI", Arial, sans-serif;
+      font-weight: 650;
+    }
+
+    .running {
+      background: #d9ece0;
+      color: #0e5d2d;
+    }
+
+    .halted {
+      background: #ece5cf;
+      color: #705313;
+    }
+
+    .faulted {
+      background: #f1d7d7;
+      color: #8a1f1f;
+    }
+
     label {
       display: grid;
       gap: 6px;
@@ -171,9 +215,29 @@
         <input id="imagePath" value="stage/live_lcdc.bmp" spellcheck="false">
       </label>
       <label>
+        Status
+        <input id="statusPath" value="stage/live_status.js" spellcheck="false">
+      </label>
+      <label>
         Refresh ms
         <input id="refreshMs" type="number" min="100" step="100" value="500">
       </label>
+      <dl class="meter">
+        <dt>State</dt>
+        <dd><span id="runState" class="badge">Waiting</span></dd>
+        <dt>PC</dt>
+        <dd id="pc">-</dd>
+        <dt>Cycles</dt>
+        <dd id="cycles">-</dd>
+        <dt>Steps</dt>
+        <dd id="steps">-</dd>
+        <dt>Unknown</dt>
+        <dd id="unknown">-</dd>
+        <dt>LCDC</dt>
+        <dd id="lcdc">-</dd>
+        <dt>VRAM</dt>
+        <dd id="vram">-</dd>
+      </dl>
       <div class="row">
         <button id="pauseButton" type="button">Pause</button>
         <button id="refreshButton" type="button">Refresh</button>
@@ -184,16 +248,25 @@
     const screen = document.getElementById("screen");
     const status = document.getElementById("status");
     const imagePath = document.getElementById("imagePath");
+    const statusPath = document.getElementById("statusPath");
     const refreshMs = document.getElementById("refreshMs");
     const pauseButton = document.getElementById("pauseButton");
     const refreshButton = document.getElementById("refreshButton");
+    const runState = document.getElementById("runState");
+    const pc = document.getElementById("pc");
+    const cycles = document.getElementById("cycles");
+    const steps = document.getElementById("steps");
+    const unknown = document.getElementById("unknown");
+    const lcdc = document.getElementById("lcdc");
+    const vram = document.getElementById("vram");
 
     let paused = false;
     let timer = 0;
+    let statusScript = null;
 
-    function imageUrl() {
-      const separator = imagePath.value.includes("?") ? "&" : "?";
-      return `${imagePath.value}${separator}t=${Date.now()}`;
+    function withTimestamp(path) {
+      const separator = path.includes("?") ? "&" : "?";
+      return `${path}${separator}t=${Date.now()}`;
     }
 
     function setTimer() {
@@ -207,7 +280,46 @@
     }
 
     function refresh() {
-      screen.src = imageUrl();
+      screen.src = withTimestamp(imagePath.value);
+      refreshStatus();
+    }
+
+    function setText(node, value) {
+      node.textContent = value === undefined || value === null || value === "" ? "-" : String(value);
+    }
+
+    function formatNumber(value) {
+      return Number(value || 0).toLocaleString();
+    }
+
+    function applyStatus(data) {
+      if (!data) {
+        return;
+      }
+      runState.className = `badge ${data.status || ""}`;
+      runState.textContent = data.status || "Waiting";
+      setText(pc, data.pc);
+      setText(cycles, formatNumber(data.cycles));
+      setText(steps, formatNumber(data.executedSteps));
+      setText(unknown, formatNumber(data.unknownAccesses));
+      if (data.lcdc) {
+        setText(lcdc, `${data.lcdc.width}x${data.lcdc.height} ${data.lcdc.bpp}bpp mode0=${data.lcdc.mode0} mode1=${data.lcdc.mode1}`);
+        setText(vram, `${data.lcdc.source} + ${data.lcdc.sourceOffset}`);
+      }
+    }
+
+    function refreshStatus() {
+      if (statusScript) {
+        statusScript.remove();
+      }
+      statusScript = document.createElement("script");
+      statusScript.src = withTimestamp(statusPath.value);
+      statusScript.onload = () => applyStatus(window.C33EMU_STATUS);
+      statusScript.onerror = () => {
+        runState.className = "badge";
+        runState.textContent = "Waiting";
+      };
+      document.head.appendChild(statusScript);
     }
 
     screen.addEventListener("load", () => {
@@ -231,6 +343,7 @@
 
     refreshButton.addEventListener("click", refresh);
     imagePath.addEventListener("change", refresh);
+    statusPath.addEventListener("change", refresh);
     refreshMs.addEventListener("change", setTimer);
 
     setTimer();
