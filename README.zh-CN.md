@@ -21,11 +21,16 @@ boot0、boot1、loader、kernel 启动链路跑起来。当前 CPU 指令集已�
 - kernel / idle milestone：100,000,000 step smoke 会在 19,097,610 cycles 后停在 `PC=0x00000058`，`halted=true`，`faulted=false`，未知总线访问为 0，并能看到 `KNL ` 头与 SDRAM self-refresh 状态。
 - 正式屏幕预览：`tools\nand\screen_preview.html` 会显示 LCDC 画面，同时显示 PC、cycles、执行步数、halt/fault、未知访问计数和 LCDC 模式。
 
+## 详细文档
+
+- [C33 核解释器开发与 GNU33 验证方法](docs/c33-core-gnu33-validation.md)
+
 ## 目录结构
 
 ```text
 src/                 C33 CPU、总线、反汇编器、CLI
 tests/               单元测试和 CPU 行为测试
+docs/                开发过程和验证方法文档
 tools/gnu33/         GNU33 组装、ELF、覆盖率、GUI GDB 对比脚本
 tools/oracle/        生成式 CPU oracle 用例
 tools/nand/          真实 NAND boot/ECC/LCDC 验证脚本和预览窗口
