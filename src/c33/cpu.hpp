@@ -84,6 +84,12 @@ struct ExternalInterruptState {
   std::array<std::uint8_t, kCount> level{};
 };
 
+enum class HaltMode : std::uint8_t {
+  None,
+  Halt,
+  Sleep,
+};
+
 struct CpuState {
   std::array<std::uint32_t, 16> r{};
   std::uint32_t pc = 0;
@@ -108,6 +114,7 @@ struct CpuState {
   DelayState delay{};
   RepeatState repeat{};
   ExternalInterruptState external_interrupt{};
+  HaltMode halt_mode = HaltMode::None;
   bool halted = false;
   bool faulted = false;
   std::uint64_t cycles = 0;
@@ -147,6 +154,7 @@ private:
   void enter_trap(std::uint8_t vector);
   void enter_maskable_interrupt(std::uint8_t vector, std::uint8_t level);
   bool accept_pending_external_interrupt();
+  StepResult address_error(std::uint32_t pc, std::uint16_t op);
   StepResult undefined(std::uint32_t pc, std::uint16_t op, const char *reason);
 
   StepResult execute_class0(std::uint32_t pc, std::uint16_t op);

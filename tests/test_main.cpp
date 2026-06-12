@@ -135,11 +135,11 @@ c33::Cpu cpu_for(std::vector<std::uint8_t> rom, c33::Bus &bus) {
 void test_reset_pc_from_vector() {
   c33::Bus bus;
   auto rom = rom_with({});
-  put32(rom, 0, 0x00c00100u);
+  put32(rom, 0, 0xf0c00101u);
 
   auto cpu = cpu_for(std::move(rom), bus);
 
-  expect(cpu.state().pc == 0x00c00100u, "reset loads PC from ROM vector");
+  expect(cpu.state().pc == 0x00c00100u, "reset loads PC from ROM vector and masks invalid address bits");
   expect(cpu.state().psr.value() == 0, "reset clears PSR");
 }
 
@@ -159,6 +159,7 @@ void test_slp_and_halt_stop_execution() {
 
     expect(cpu.step().ok, "slp executes");
     expect(cpu.state().halted, "slp marks the CPU halted");
+    expect(cpu.state().halt_mode == c33::HaltMode::Sleep, "slp records SLEEP stop mode");
     expect(cpu.state().pc == c33::Bus::kRomBase + 6, "slp advances PC before halting");
     expect(!cpu.step().ok, "halted CPU refuses another step");
   }
@@ -169,6 +170,7 @@ void test_slp_and_halt_stop_execution() {
 
     expect(cpu.step().ok, "halt executes");
     expect(cpu.state().halted, "halt marks the CPU halted");
+    expect(cpu.state().halt_mode == c33::HaltMode::Halt, "halt records HALT stop mode");
     expect(cpu.state().pc == c33::Bus::kRomBase + 6, "halt advances PC before halting");
     expect(!cpu.step().ok, "halted CPU stays stopped");
   }
@@ -558,6 +560,7 @@ void test_special_register_moves() {
   expect(cpu.state().r[4] == (c33::Psr::kN | c33::Psr::kC), "PSR read exposes visible bits");
   expect(cpu.step().ok, "ld.w %ttbr,rs executes");
   expect(cpu.state().ttbr == 0x00c01000u, "TTBR writes are masked to a 1KB boundary");
+  expect(bus.ttbr() == 0x00c01000u, "TTBR special write updates the mapped TTBR register");
   expect(cpu.step().ok, "ld.w rd,%ttbr executes");
   expect(cpu.state().r[6] == 0x00c01000u, "TTBR read exposes the masked base address");
 }
@@ -1249,6 +1252,38 @@ void test_division_by_zero_vectors_to_trap() {
   expect(cpu.state().r[4] == 7u, "execution resumes after div0u");
 }
 
+void test_address_error_vectors_to_trap_on_unaligned_word_load() {
+  c33::Bus bus;
+  std::vector<std::uint8_t> rom(0x128, 0);
+  const std::uint32_t boot = c33::Bus::kRomBase + 0x100;
+  const std::uint32_t handler = c33::Bus::kRomBase + 0x120;
+  put32(rom, 0, boot);
+  put32(rom, 6 * 4, handler);
+  put16(rom, 0x100, ext(0));
+  put16(rom, 0x102, class1(0b10000, 2, 1));
+  put16(rom, 0x120, class3(0b1011, 5, 8));
+  put16(rom, 0x122, class0_00(0b10011));
+  auto cpu = cpu_for(std::move(rom), bus);
+  cpu.state().sp = 0x200;
+  cpu.state().r[1] = 0x101;
+  cpu.state().r[2] = 0xabcdef01u;
+  cpu.state().psr.set_ie(true);
+  cpu.state().psr.set_c(true);
+
+  expect(cpu.step().ok, "EXT before unaligned load executes");
+  const auto result = cpu.step();
+
+  expect(result.ok, result.diagnostic);
+  expect(cpu.state().pc == handler, "address error vectors through trap table entry 6");
+  expect(cpu.state().sp == 0x1f8u, "address error saves PSR and faulting PC");
+  expect(bus.read32(0x1f8) == (c33::Psr::kIE | c33::Psr::kC), "address error stack stores PSR");
+  expect(bus.read32(0x1fc) == boot + 2, "address error stack stores the faulting load instruction PC");
+  expect(cpu.state().r[1] == 0x101u, "unaligned load does not postincrement or alter the base register");
+  expect(cpu.state().r[2] == 0xabcdef01u, "unaligned load does not write the destination register");
+  expect(!cpu.state().ext.pending, "address error clears the preceding EXT prefix");
+  expect(!cpu.state().psr.ie() && cpu.state().psr.c(), "address error disables IE but preserves flags");
+}
+
 void test_int_and_reti_trap_roundtrip() {
   c33::Bus bus;
   std::vector<std::uint8_t> rom(0xa8, 0);
@@ -1491,6 +1526,278 @@ void test_external_interrupt_selects_lowest_vector_when_levels_tie() {
   expect(cpu.state().r[1] == 1u, "mainline instruction ran after both interrupts");
 }
 
+void test_interrupt_flags_and_timer16_request() {
+  c33::Bus bus;
+
+  bus.write8(0x00040282u, 0x40u);
+  expect(bus.read8(0x00040282u) == 0u, "interrupt flags default to reset-only writes");
+  bus.write8(0x0004029fu, 0x00u);
+  bus.write8(0x00040282u, 0x40u);
+  expect(bus.read8(0x00040282u) == 0x40u, "interrupt flag read/write mode can set a flag");
+  bus.write8(0x0004029fu, 0x01u);
+  bus.write8(0x00040282u, 0x40u);
+  expect(bus.read8(0x00040282u) == 0u, "interrupt reset-only mode clears a written-one flag");
+
+  bus.write8(0x00040266u, 0x30u);
+  bus.write8(0x00040272u, 0x40u);
+  bus.write16(0x0004818au, 3u);
+  bus.write8(0x00040148u, 0x08u);
+  bus.write8(0x0004818eu, 0x03u);
+  bus.advance_peripherals(3);
+
+  const auto requests = bus.interrupt_requests();
+  bool found = false;
+  for (const auto &request : requests) {
+    found = found || (request.index == 18u && request.level == 3u);
+  }
+  expect(found, "16-bit timer compare B1 raises external interrupt vector 34 at configured priority");
+}
+
+void test_sleep_wakeup_does_not_advance_internal_timers() {
+  c33::Bus bus;
+
+  bus.write8(0x00040266u, 0x30u);
+  bus.write8(0x00040272u, 0x40u);
+  bus.write16(0x0004818au, 3u);
+  bus.write8(0x00040148u, 0x08u);
+  bus.write8(0x0004818eu, 0x03u);
+  bus.advance_sleep_wakeup(3);
+
+  bool found = false;
+  for (const auto &request : bus.interrupt_requests()) {
+    found = found || (request.index == 18u && request.level == 3u);
+  }
+  expect(!found, "SLEEP wake advancement does not run 16-bit timers");
+
+  bus.advance_peripherals(3);
+  for (const auto &request : bus.interrupt_requests()) {
+    found = found || (request.index == 18u && request.level == 3u);
+  }
+  expect(found, "normal peripheral advancement still runs 16-bit timers");
+}
+
+void test_timer_interrupt_wakes_halted_cpu() {
+  c33::Bus bus;
+  std::vector<std::uint8_t> rom(0x128, 0);
+  const std::uint32_t boot = c33::Bus::kRomBase + 0x100;
+  const std::uint32_t handler = c33::Bus::kRomBase + 0x120;
+  put32(rom, 0, boot);
+  put32(rom, 34 * 4, handler);
+  put16(rom, 0x100, psrset(4));
+  put16(rom, 0x102, class0_00(0b00010));
+  put16(rom, 0x104, class3(0b1011, 1, 1));
+  put16(rom, 0x120, class3(0b1011, 2, 6));
+  put16(rom, 0x122, class0_00(0b10011));
+  auto cpu = cpu_for(std::move(rom), bus);
+  cpu.state().sp = 0x100;
+
+  bus.write8(0x00040266u, 0x30u);
+  bus.write8(0x00040272u, 0x40u);
+  bus.write16(0x0004818au, 3u);
+  bus.write8(0x00040148u, 0x08u);
+  bus.write8(0x0004818eu, 0x03u);
+
+  expect(cpu.step().ok, "psrset enables maskable interrupts");
+  expect(cpu.step().ok, "halt executes before timer wakeup");
+  expect(cpu.state().halted, "CPU is halted before the timer interrupt");
+  bus.advance_peripherals(3);
+  for (const auto &request : bus.interrupt_requests()) {
+    cpu.request_external_interrupt(request.index, request.level);
+  }
+  expect(cpu.step().ok, "pending timer interrupt wakes the halted CPU");
+  expect(cpu.state().pc == handler, "timer interrupt vectors to the configured handler");
+  expect(!cpu.state().halted, "accepted timer interrupt clears halted state");
+  expect(cpu.step().ok, "timer interrupt handler executes");
+  expect(cpu.state().r[2] == 6u, "timer handler ran");
+  expect(cpu.step().ok, "timer interrupt reti executes");
+  expect(cpu.state().pc == boot + 4u, "reti returns to the instruction after halt");
+  expect(cpu.step().ok, "mainline resumes after halt");
+  expect(cpu.state().r[1] == 1u, "mainline instruction after halt executes");
+}
+
+void test_key_input_transition_interrupt_request() {
+  c33::Bus bus;
+
+  bus.write8(0x00040262u, 0x30u);
+  bus.write8(0x00040270u, 0x20u);
+  bus.write8(0x000402cau, 0x00u);
+  bus.write8(0x000402cdu, 0x0fu);
+  bus.write8(0x000402cfu, 0x0fu);
+  bus.advance_peripherals(1);
+  expect((bus.read8(0x00040280u) & 0x20u) == 0u, "matched K1 input does not raise FK1");
+
+  bus.set_key_input(0x1fu, 0xf0u);
+  bus.advance_peripherals(1);
+  expect((bus.read8(0x00040280u) & 0x20u) != 0u, "K1 match-to-mismatch transition raises FK1");
+
+  bool found = false;
+  for (const auto &request : bus.interrupt_requests()) {
+    found = found || (request.index == 5u && request.level == 3u);
+  }
+  expect(found, "K1 input flag requests external interrupt vector 21 at configured priority");
+}
+
+void test_sleep_wakeup_reasserts_held_key_level() {
+  c33::Bus bus;
+
+  bus.write8(0x000402cau, 0x00u);
+  bus.write8(0x000402cdu, 0x0fu);
+  bus.write8(0x000402cfu, 0x0fu);
+  bus.advance_peripherals(1);
+  expect((bus.read8(0x00040280u) & 0x20u) == 0u, "matched K1 input starts with no FK1 flag");
+
+  bus.set_key_input(0x1fu, 0xf0u);
+  bus.advance_sleep_wakeup(1);
+  expect((bus.read8(0x00040280u) & 0x20u) != 0u, "held K1 input level wakes SLEEP");
+
+  bus.write8(0x00040280u, 0x20u);
+  expect((bus.read8(0x00040280u) & 0x20u) == 0u, "test clears FK1 before the next SLEEP window");
+  bus.advance_sleep_wakeup(1);
+  expect((bus.read8(0x00040280u) & 0x20u) != 0u, "held K1 input level reasserts FK1 on the next SLEEP window");
+}
+
+void test_key_matrix_scan_row_drives_active_low_columns() {
+  c33::Bus bus;
+
+  bus.set_key_matrix(2u, 5u, true);
+  bus.write8(0x00300f46u, 0xffu);
+  expect((bus.read8(0x000402c1u) & 0x0fu) == 0x0fu, "unselected key matrix row leaves K5 low columns high");
+  expect((bus.read8(0x000402d1u) & 0xf0u) == 0xf0u, "unselected key matrix row leaves P0 high columns high");
+
+  bus.write8(0x00300f46u, 0xfbu);
+  expect((bus.read8(0x000402c1u) & 0x0fu) == 0x0fu, "matrix column 5 does not affect K5 low columns");
+  expect((bus.read8(0x000402d1u) & 0xf0u) == 0xd0u, "selected matrix row pulls P0 column 5 low");
+
+  bus.set_key_matrix(2u, 5u, false);
+  expect((bus.read8(0x000402d1u) & 0xf0u) == 0xf0u, "released matrix key restores high columns");
+  bus.set_key_matrix(0u, 0u, true);
+  bus.write8(0x00300f46u, 0xfeu);
+  expect((bus.read8(0x000402c1u) & 0x0fu) == 0x0eu, "selected matrix row pulls K5 column 0 low");
+}
+
+void test_input_ports_read_external_high_when_configured_as_inputs() {
+  c33::Bus bus;
+
+  bus.write8(0x000402d1u, 0x00u);
+  bus.write8(0x000402d2u, 0x0fu);
+  expect(bus.read8(0x000402d1u) == 0xf0u, "P0 input pins read external high instead of the data latch");
+
+  bus.set_key_matrix(2u, 5u, true);
+  bus.write8(0x00300f46u, 0xfbu);
+  expect(bus.read8(0x000402d1u) == 0xd0u, "P0 matrix input pin can still be pulled low");
+
+  bus.write8(0x000402d9u, 0x00u);
+  bus.write8(0x000402dau, 0xbfu);
+  expect(bus.read8(0x000402d9u) == 0x40u, "P2 input pin reads high while output pins read the latch");
+}
+
+void test_itc_enable_registers_mask_reserved_bits() {
+  c33::Bus bus;
+
+  bus.write8(0x00040277u, 0xfcu);
+  expect(bus.read8(0x00040277u) == 0x3cu, "port input 4-7 enable register masks reserved high bits");
+  bus.write8(0x00040277u, 0xc0u);
+  expect(bus.read8(0x00040277u) == 0u, "reserved high bits do not remain enabled after write");
+}
+
+void test_ad_converter_software_conversion_sets_flags_and_result() {
+  c33::Bus bus;
+
+  expect(bus.read8(0x00040244u) == 0x10u, "A/D enable starts with conversion-complete interrupt enabled");
+  expect(bus.read8(0x00040245u) == 0x03u, "A/D sampling time starts at the reset value");
+  expect(bus.read8(0x0004025cu) == 0xffu, "A/D conversion-complete interrupt mask starts enabled");
+
+  bus.write8(0x0004026au, 0x40u);
+  bus.write8(0x00040277u, 0x01u);
+  bus.write8(0x00040243u, 0x00u);
+  bus.write8(0x00040244u, 0x16u);
+
+  expect((bus.read8(0x00040244u) & 0x0au) == 0x08u,
+         "A/D software conversion completes immediately and clears ADST");
+  expect((bus.read8(0x00040246u) & 0x01u) != 0u, "A/D channel 0 completion flag is set");
+  expect((bus.read8(0x00040287u) & 0x01u) != 0u, "A/D conversion-complete factor flag is set");
+
+  bool found = false;
+  for (const auto &request : bus.interrupt_requests()) {
+    found = found || (request.index == 48u && request.level == 4u);
+  }
+  expect(found, "A/D conversion-complete flag requests external interrupt vector 64 at configured priority");
+
+  const auto low = bus.read8(0x00040240u);
+  const auto high = bus.read8(0x00040241u);
+  expect(((static_cast<std::uint16_t>(high & 0x03u) << 8u) | low) == 0x0200u,
+         "A/D result register exposes a stable 10-bit sample");
+  expect((bus.read8(0x00040244u) & 0x08u) == 0u, "reading A/D result clears the global ADF bit");
+
+  (void)bus.read8(0x00040248u);
+  expect((bus.read8(0x00040246u) & 0x01u) == 0u, "reading channel data clears that channel completion bit");
+}
+
+void test_key_input_interrupt_wakes_halted_cpu() {
+  c33::Bus bus;
+  std::vector<std::uint8_t> rom(0x148, 0);
+  const std::uint32_t boot = c33::Bus::kRomBase + 0x100;
+  const std::uint32_t handler = c33::Bus::kRomBase + 0x140;
+  put32(rom, 0, boot);
+  put32(rom, 21 * 4, handler);
+  put16(rom, 0x100, psrset(4));
+  put16(rom, 0x102, class0_00(0b00001));
+  put16(rom, 0x104, class3(0b1011, 1, 1));
+  put16(rom, 0x140, class3(0b1011, 2, 7));
+  put16(rom, 0x142, class0_00(0b10011));
+  auto cpu = cpu_for(std::move(rom), bus);
+  cpu.state().sp = 0x100;
+
+  bus.write8(0x00040262u, 0x30u);
+  bus.write8(0x00040270u, 0x20u);
+  bus.write8(0x000402cau, 0x00u);
+  bus.write8(0x000402cdu, 0x0fu);
+  bus.write8(0x000402cfu, 0x0fu);
+
+  expect(cpu.step().ok, "psrset enables maskable interrupts before key wakeup");
+  expect(cpu.step().ok, "slp executes before key wakeup");
+  expect(cpu.state().halted, "CPU is halted before the key input interrupt");
+  bus.set_key_input(0x1fu, 0xf0u);
+  bus.advance_peripherals(1);
+  for (const auto &request : bus.interrupt_requests()) {
+    cpu.request_external_interrupt(request.index, request.level);
+  }
+  expect(cpu.step().ok, "pending key input interrupt wakes the halted CPU");
+  expect(cpu.state().pc == handler, "key input interrupt vectors to the configured handler");
+  expect(!cpu.state().halted, "accepted key input interrupt clears halted state");
+  expect(cpu.step().ok, "key input interrupt handler executes");
+  expect(cpu.state().r[2] == 7u, "key input handler ran");
+  expect(cpu.step().ok, "key input interrupt reti executes");
+  expect(cpu.state().pc == boot + 4u, "reti returns to the instruction after slp");
+}
+
+void test_memory_mapped_ttbr_register_vectors_interrupts() {
+  c33::Bus bus;
+  std::vector<std::uint8_t> rom(0x108, 0);
+  const std::uint32_t boot = c33::Bus::kRomBase + 0x100;
+  const std::uint32_t table = 0x00001400u;
+  const std::uint32_t handler = 0x00001500u;
+  put32(rom, 0, boot);
+  put16(rom, 0x100, psrset(4));
+  put16(rom, 0x102, class3(0b1011, 1, 1));
+  auto cpu = cpu_for(std::move(rom), bus);
+  cpu.state().sp = 0x200u;
+
+  bus.write32(0x00048134u, table);
+  bus.write32(table + 18u * 4u, handler);
+  bus.write16(handler, class3(0b1011, 2, 5));
+  bus.write16(handler + 2u, class0_00(0b10011));
+
+  expect(cpu.step().ok, "psrset enables maskable interrupts before mapped TTBR trap");
+  expect(bus.ttbr() == table, "mapped TTBR write is visible to the bus");
+  expect(cpu.request_external_interrupt(2, 3), "external interrupt request is recorded");
+  expect(cpu.step().ok, "external interrupt vectors through mapped TTBR register");
+  expect(cpu.state().pc == handler, "mapped TTBR table selects the external interrupt handler");
+  expect(cpu.state().ttbr == table, "CPU TTBR shadow follows the mapped TTBR register on trap entry");
+  expect(cpu.step().ok, "mapped TTBR interrupt handler executes");
+  expect(cpu.state().r[2] == 5u, "mapped TTBR interrupt handler ran");
+}
+
 void test_jp_register() {
   c33::Bus bus;
   auto cpu = cpu_for(rom_with({
@@ -1499,10 +1806,10 @@ void test_jp_register() {
                          class3(0b1011, 2, 2),
                      }),
                      bus);
-  cpu.state().r[1] = c33::Bus::kRomBase + 8;
+  cpu.state().r[1] = 0xf0c00009u;
 
   expect(cpu.step().ok, "jp rd executes");
-  expect(cpu.state().pc == c33::Bus::kRomBase + 8, "jp rd sets PC");
+  expect(cpu.state().pc == c33::Bus::kRomBase + 8, "jp rd masks invalid PC bits");
   expect(cpu.step().ok, "target instruction executes");
   expect(cpu.state().r[2] == 2u, "jp skipped fallthrough instruction");
 }
@@ -1592,6 +1899,31 @@ void test_conditional_relative_branch() {
   expect(cpu.state().pc == c33::Bus::kRomBase + 12, "jreq branches relative to branch PC");
   expect(cpu.step().ok, "branch target executes");
   expect(cpu.state().r[2] == 2u, "jreq skipped fallthrough instruction");
+}
+
+void test_cmp_jrlt_copy_loop_exits_on_equal_addresses() {
+  const auto branch_result = [](std::uint32_t r8, std::uint32_t r7) {
+    c33::Bus bus;
+    auto cpu = cpu_for(rom_with({
+                           class1(0b01010, 8, 7),
+                           class0_jump(0b00110, 4),
+                           class3(0b1011, 1, 1),
+                           class3(0b1011, 1, 2),
+                       }),
+                       bus);
+    cpu.state().r[7] = r7;
+    cpu.state().r[8] = r8;
+
+    expect(cpu.step().ok, "cmp r8,r7 executes");
+    expect(cpu.step().ok, "jrlt executes");
+    expect(cpu.step().ok, "selected fallthrough or branch target executes");
+    return cpu.state().r[1];
+  };
+
+  expect(branch_result(0x024f4538u, 0x024f4538u) == 1u,
+         "jrlt does not continue the copy loop when r8 has caught r7");
+  expect(branch_result(0x024f4534u, 0x024f4538u) == 2u,
+         "jrlt continues the copy loop while r8 is still below r7");
 }
 
 void test_conditional_branch_condition_matrix() {
@@ -1981,6 +2313,19 @@ void test_minimal_sdram_initial_register() {
 
   bus.write16(0x003a0200u, 0x0000u);
   expect((bus.read16(0x003a0202u) & 0x0008u) == 0, "clearing SDON clears SDEN");
+  bus.write8(0x003a021fu, 0x5au);
+  expect(bus.read8(0x003a021fu) == 0x5au, "SDRAMC diagnostic window stores upper setup bytes");
+  expect(bus.unknown_accesses().empty(), "SDRAMC setup window is modeled");
+}
+
+void test_area0_internal_ram_mirror() {
+  c33::Bus bus;
+
+  bus.write32(0x000044b4u, 0x12345678u);
+  expect(bus.read32(0x000004b4u) == 0x12345678u, "Area 0 mirror writes land in internal RAM");
+  bus.write8(0x000004b6u, 0xa5u);
+  expect(bus.read8(0x000044b6u) == 0xa5u, "Area 0 mirror reads reflect internal RAM");
+  expect(bus.unknown_accesses().empty(), "Area 0 internal RAM mirror is modeled");
 }
 
 void test_external_sdram_region() {
@@ -2091,14 +2436,74 @@ void test_minimal_hsdma_channel_completes_and_copies() {
   expect(bus.unknown_accesses().empty(), "minimal HSDMA register access is modeled");
 }
 
+void test_nand_hsdma_enable_runs_boot_transfer_and_ecc() {
+  static constexpr std::uint32_t port2 = 0x000402d9u;
+  static constexpr std::uint32_t nand = 0x04000000u;
+  static constexpr std::uint32_t ecc_reset_ready = 0x00300101u;
+  static constexpr std::uint32_t ecc_enable = 0x00300102u;
+  static constexpr std::uint32_t hsdma_ch2 = 0x00048240u;
+  static constexpr std::uint32_t dest = 0x00001000u;
+  static constexpr std::size_t page_data = 2048u;
+  static constexpr std::size_t page_spare = 64u;
+
+  std::vector<std::uint8_t> dump(page_data + page_spare, 0xffu);
+  for (std::size_t i = 0; i < page_data; ++i) {
+    dump[i] = static_cast<std::uint8_t>((i * 37u + 0x21u) & 0xffu);
+  }
+
+  const auto setup_read_page0 = [](c33::Bus &bus) {
+    bus.write8(port2, 0x10u);
+    bus.write8(nand, 0x00u);
+    bus.write8(port2, 0x20u);
+    for (const auto byte : {0x00u, 0x00u, 0x00u, 0x00u, 0x00u}) {
+      bus.write8(nand, static_cast<std::uint8_t>(byte));
+    }
+    bus.write8(port2, 0x10u);
+    bus.write8(nand, 0x30u);
+    bus.write8(port2, 0x00u);
+  };
+
+  c33::Bus expected_bus;
+  expected_bus.set_nand_dump(dump);
+  setup_read_page0(expected_bus);
+  expected_bus.write8(ecc_reset_ready, 0x01u);
+  expected_bus.write8(ecc_enable, 0x01u);
+  for (std::size_t i = 0; i < 512u; ++i) {
+    (void)expected_bus.read8(nand);
+  }
+  expected_bus.write8(ecc_enable, 0x00u);
+
+  c33::Bus bus;
+  bus.set_nand_dump(std::move(dump));
+  setup_read_page0(bus);
+  bus.write8(ecc_reset_ready, 0x01u);
+  bus.write8(ecc_enable, 0x01u);
+  bus.write32(hsdma_ch2 + 0x00u, 0x80000200u);
+  bus.write32(hsdma_ch2 + 0x04u, 0x04000000u);
+  bus.write32(hsdma_ch2 + 0x08u, 0x70001000u);
+  bus.write8(hsdma_ch2 + 0x0cu, 0x01u);
+
+  expect((bus.read8(hsdma_ch2 + 0x0cu) & 0x01u) == 0, "NAND HSDMA boot transfer clears HS2_EN");
+  expect(bus.read16(hsdma_ch2 + 0x00u) == 0, "NAND HSDMA boot transfer consumes the 512-byte counter");
+  expect((bus.read8(ecc_reset_ready) & 0x01u) != 0, "NAND HSDMA boot transfer accumulates ECC readiness");
+  for (std::size_t i = 0; i < 512u; ++i) {
+    const auto expected = static_cast<std::uint8_t>((i * 37u + 0x21u) & 0xffu);
+    expect(bus.read8(dest + static_cast<std::uint32_t>(i)) == expected, "NAND HSDMA copies data bytes to RAM");
+  }
+  for (std::uint32_t address = 0x00300104u; address <= 0x00300109u; ++address) {
+    expect(bus.read8(address) == expected_bus.read8(address), "NAND HSDMA ECC parity matches CPU read parity");
+  }
+  expect(bus.unknown_accesses().empty(), "NAND HSDMA boot transfer is fully modeled");
+}
+
 void test_minimal_latched_peripheral_register_windows() {
   c33::Bus bus;
 
-  bus.write8(0x00040270u, 0xa5u);
+  bus.write8(0x000402b0u, 0xa5u);
   bus.write8(0x00048120u, 0x42u);
   bus.write8(0x00300f46u, 0x5au);
 
-  expect(bus.read8(0x00040270u) == 0xa5u, "peripheral register mirror stores low I/O bytes");
+  expect(bus.read8(0x000402b0u) == 0xa5u, "peripheral register mirror stores low I/O bytes");
   expect(bus.read8(0x00048120u) == 0x42u, "bus control register mirror stores setup bytes");
   expect(bus.read8(0x00300f46u) == 0x5au, "extended I/O register mirror stores port bytes");
   bus.write8(0x000402d9u, 0x00u);
@@ -2117,6 +2522,74 @@ void test_minimal_lcdc_register_window() {
   bus.write32(0x0038040cu, 0x003f00fcu);
   expect(bus.read32(0x0038040cu) == 0x003f00fcu, "LCDC LUT region stores words");
   expect(bus.unknown_accesses().empty(), "minimal LCDC register access is modeled");
+}
+
+void test_lcdc_frame_interrupt_request() {
+  c33::Bus bus;
+
+  bus.write16(0x00380010u, 0x8000u);
+  bus.write8(0x000402a2u, 0x30u);
+  bus.write8(0x000402a6u, 0x20u);
+  bus.advance_peripherals(800000u);
+
+  expect((bus.read16(0x00380014u) & 0x8000u) != 0, "LCDC frame completion sets FRINTF");
+  expect((bus.read8(0x000402a9u) & 0x20u) != 0, "LCDC frame completion sets ITC LCDC factor");
+  bool found = false;
+  for (const auto &request : bus.interrupt_requests()) {
+    found = found || (request.index == 73u && request.level == 3u);
+  }
+  expect(found, "LCDC frame factor requests external interrupt vector 89 at configured priority");
+}
+
+void test_idma_software_successive_transfer() {
+  c33::Bus bus;
+  const auto base = 0x00000100u;
+  const auto channel = 2u;
+  const auto control = base + channel * 12u;
+
+  bus.write8(0x00000200u, 0x11u);
+  bus.write8(0x00000201u, 0x22u);
+  bus.write8(0x00000202u, 0x33u);
+  bus.write8(0x00000203u, 0x44u);
+  bus.write32(control, 4u);
+  bus.write32(control + 4u, 0x80000000u | (3u << 28u) | 0x00000200u);
+  bus.write32(control + 8u, (1u << 30u) | (3u << 28u) | 0x003c0010u);
+  bus.write32(0x00048200u, base);
+  bus.write8(0x00048205u, 0x01u);
+  bus.write8(0x00048204u, static_cast<std::uint8_t>(0x80u | channel));
+
+  expect(bus.read8(0x003c0010u) == 0x11u && bus.read8(0x003c0011u) == 0x22u &&
+             bus.read8(0x003c0012u) == 0x33u && bus.read8(0x003c0013u) == 0x44u,
+         "IDMA software successive transfer copies bytes to IVRAM");
+  expect((bus.read32(control) & 0x00ffffffu) == 0, "IDMA software transfer counter reaches zero");
+  expect((bus.read8(0x00040281u) & 0x10u) != 0, "IDMA software completion can set FIDMA");
+  expect(bus.unknown_accesses().empty(), "IDMA software path is modeled");
+}
+
+void test_lcdc_frame_idma_channel43_transfer() {
+  c33::Bus bus;
+  const auto base = 0x00000100u;
+  const auto control = base + 43u * 12u;
+
+  bus.write8(0x00000220u, 0xaau);
+  bus.write8(0x00000221u, 0x55u);
+  bus.write32(control, 2u);
+  bus.write32(control + 4u, (3u << 28u) | 0x00000220u);
+  bus.write32(control + 8u, (1u << 30u) | (3u << 28u) | 0x003c0020u);
+  bus.write32(0x00048200u, base);
+  bus.write8(0x00048205u, 0x01u);
+  bus.write8(0x000402acu, 0x20u);
+  bus.write8(0x000402aeu, 0x20u);
+  bus.write16(0x00380010u, 0x8000u);
+
+  bus.advance_peripherals(800000u);
+
+  expect(bus.read8(0x003c0020u) == 0xaau && bus.read8(0x003c0021u) == 0x55u,
+         "LCDC frame event invokes IDMA channel 43 into IVRAM");
+  expect((bus.read8(0x000402a9u) & 0x20u) == 0, "LCDC IDMA without DINTEN clears the ITC factor");
+  expect((bus.read8(0x000402acu) & 0x20u) != 0, "LCDC IDMA request bit remains set without DINTEN");
+  expect((bus.read8(0x000402aeu) & 0x20u) == 0, "LCDC IDMA enable bit clears without DINTEN");
+  expect(bus.unknown_accesses().empty(), "LCDC-triggered IDMA path is modeled");
 }
 
 void test_minimal_bus_arbiter_register_window() {
@@ -2249,6 +2722,7 @@ int main() {
   test_unsigned_division_steps();
   test_adv_word_division_forms();
   test_division_by_zero_vectors_to_trap();
+  test_address_error_vectors_to_trap_on_unaligned_word_load();
   test_int_and_reti_trap_roundtrip();
   test_brk_vectors_to_debug_trap();
   test_retd_restores_debug_stack_slots();
@@ -2256,10 +2730,22 @@ int main() {
   test_retm_restores_interrupt_stack_frame();
   test_external_interrupt_waits_for_ie_and_higher_priority();
   test_external_interrupt_selects_lowest_vector_when_levels_tie();
+  test_interrupt_flags_and_timer16_request();
+  test_sleep_wakeup_does_not_advance_internal_timers();
+  test_timer_interrupt_wakes_halted_cpu();
+  test_key_input_transition_interrupt_request();
+  test_sleep_wakeup_reasserts_held_key_level();
+  test_key_matrix_scan_row_drives_active_low_columns();
+  test_input_ports_read_external_high_when_configured_as_inputs();
+  test_itc_enable_registers_mask_reserved_bits();
+  test_ad_converter_software_conversion_sets_flags_and_result();
+  test_key_input_interrupt_wakes_halted_cpu();
+  test_memory_mapped_ttbr_register_vectors_interrupts();
   test_jp_register();
   test_jpr_register_relative();
   test_call_and_ret();
   test_conditional_relative_branch();
+  test_cmp_jrlt_copy_loop_exits_on_equal_addresses();
   test_conditional_branch_condition_matrix();
   test_delayed_conditional_branch_taken_executes_slot();
   test_delayed_conditional_branch_not_taken_executes_slot();
@@ -2271,13 +2757,18 @@ int main() {
   test_minimal_nand_large_page_protocol();
   test_nand_ecc_generator_8bit_512_byte_mode();
   test_minimal_sdram_initial_register();
+  test_area0_internal_ram_mirror();
   test_external_sdram_region();
   test_minimal_usb_dma_register_window();
   test_usb_cpu_join_fifo_window();
   test_minimal_serial_status_register_window();
   test_minimal_hsdma_channel_completes_and_copies();
+  test_nand_hsdma_enable_runs_boot_transfer_and_ecc();
   test_minimal_latched_peripheral_register_windows();
   test_minimal_lcdc_register_window();
+  test_lcdc_frame_interrupt_request();
+  test_idma_software_successive_transfer();
+  test_lcdc_frame_idma_channel43_transfer();
   test_minimal_bus_arbiter_register_window();
   test_basic_disasm_labels_traceable_opcodes();
   std::cout << "PASS\n";

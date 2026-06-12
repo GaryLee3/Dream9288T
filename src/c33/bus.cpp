@@ -17,11 +17,41 @@ constexpr std::uint32_t kP51Function = 0x0030004au;
 constexpr std::uint32_t kPeripheralRegsBase = 0x00040000u;
 constexpr std::uint32_t kBusControlRegsBase = 0x00048100u;
 constexpr std::uint32_t kExtendedIoRegsBase = 0x00300000u;
+constexpr std::uint32_t kClockTimerRunStop = 0x00040151u;
+constexpr std::uint32_t kClockTimerInterruptControl = 0x00040152u;
+constexpr std::uint32_t kClockTimerDivider = 0x00040153u;
+constexpr std::uint32_t kAdResultLow = 0x00040240u;
+constexpr std::uint32_t kAdResultHigh = 0x00040241u;
+constexpr std::uint32_t kAdTrigger = 0x00040242u;
+constexpr std::uint32_t kAdChannelSelect = 0x00040243u;
+constexpr std::uint32_t kAdEnable = 0x00040244u;
+constexpr std::uint32_t kAdSampling = 0x00040245u;
+constexpr std::uint32_t kAdCompleteFlags = 0x00040246u;
+constexpr std::uint32_t kAdOverwriteFlags = 0x00040247u;
+constexpr std::uint32_t kAdChannelDataBase = 0x00040248u;
+constexpr std::uint32_t kAdChannelDataEnd = kAdChannelDataBase + 16u;
+constexpr std::uint32_t kAdInterruptMask = 0x0004025cu;
+constexpr std::uint8_t kAdTriggerWritableMask = 0x38u;
+constexpr std::uint8_t kAdEnableWritableMask = 0x77u;
+constexpr std::uint8_t kAdEnableCnvint = 0x10u;
+constexpr std::uint8_t kAdEnableAdf = 0x08u;
+constexpr std::uint8_t kAdEnableAde = 0x04u;
+constexpr std::uint8_t kAdEnableAdst = 0x02u;
+constexpr std::uint32_t kInterruptFlagResetMode = 0x0004029fu;
 constexpr std::uint32_t kLcdcRegsBase = 0x00380000u;
+constexpr std::uint32_t kLcdcFrameInterruptLow = 0x00380010u;
+constexpr std::uint32_t kLcdcFrameInterruptHigh = 0x00380011u;
 constexpr std::uint32_t kLcdcStatusLow = 0x00380014u;
 constexpr std::uint32_t kLcdcStatusHigh = 0x00380015u;
+constexpr std::uint64_t kLcdcFrameCycles = 800000u;
 constexpr std::uint32_t kBusArbiterRegsBase = 0x00390000u;
 constexpr std::uint32_t kBusArbiterWaitControl = 0x00390002u;
+constexpr std::uint32_t kIdmaRegsBase = 0x00048200u;
+constexpr std::uint32_t kIdmaBaseLow = 0x00048200u;
+constexpr std::uint32_t kIdmaBaseHigh = 0x00048202u;
+constexpr std::uint32_t kIdmaStart = 0x00048204u;
+constexpr std::uint32_t kIdmaEnable = 0x00048205u;
+constexpr std::uint32_t kIdmaRegsEnd = 0x00048206u;
 constexpr std::uint32_t kHsdmaTriggerSetupBase = 0x00040298u;
 constexpr std::uint32_t kHsdmaSoftwareTrigger = 0x0004029au;
 constexpr std::uint32_t kUsbRegsBase = 0x01000000u;
@@ -34,6 +64,7 @@ constexpr std::uint32_t kNandEccParityEnd = 0x00300109u;
 constexpr std::uint32_t kNandDataAddress = 0x04000000u;
 constexpr std::uint32_t kNandPageDataSize = 2048u;
 constexpr std::uint32_t kNandPageSpareSize = 64u;
+constexpr std::uint32_t kRamMirrorEnd = 0x00030000u;
 constexpr std::uint32_t kExternalLowBase = kUsbRegsBase + 0x100u;
 constexpr std::uint32_t kExternalLowSize = Bus::kExternalSdramBase - kExternalLowBase;
 constexpr std::uint32_t kSdramRegsBase = 0x003a0200u;
@@ -45,6 +76,32 @@ constexpr std::uint8_t kSdramSelfRefreshSeldo = 0x02u;
 constexpr std::uint32_t kHsdmaBase = 0x00048220u;
 constexpr std::size_t kHsdmaChannelStride = 0x10u;
 constexpr std::size_t kHsdmaChannelCount = 4u;
+constexpr std::uint32_t kKey5Data = 0x000402c1u;
+constexpr std::uint32_t kKey6Data = 0x000402c4u;
+constexpr std::uint32_t kPortInputSelectLow = 0x000402c6u;
+constexpr std::uint32_t kPortInputSelectHigh = 0x000402c7u;
+constexpr std::uint32_t kPortInputPolarity = 0x000402c8u;
+constexpr std::uint32_t kPortInputEdgeLevel = 0x000402c9u;
+constexpr std::uint32_t kKeyInputSelect = 0x000402cau;
+constexpr std::uint32_t kKeyInputCompare0 = 0x000402ccu;
+constexpr std::uint32_t kKeyInputCompare1 = 0x000402cdu;
+constexpr std::uint32_t kKeyInputMask0 = 0x000402ceu;
+constexpr std::uint32_t kKeyInputMask1 = 0x000402cfu;
+constexpr std::uint32_t kPort0Control = 0x000402d2u;
+constexpr std::uint32_t kPort1Data = 0x000402d5u;
+constexpr std::uint32_t kPort1Control = 0x000402d6u;
+constexpr std::uint32_t kPort0Data = 0x000402d1u;
+constexpr std::uint32_t kPort3Data = 0x000402ddu;
+constexpr std::uint32_t kPort3Control = 0x000402deu;
+constexpr std::uint32_t kKeyScanOutput = 0x00300f46u;
+constexpr std::uint32_t kTimer16Base = 0x00048180u;
+constexpr std::size_t kTimer16Stride = 0x08u;
+constexpr std::size_t kTimer16Count = 6u;
+constexpr std::uint32_t kTtbrBase = 0x00048134u;
+constexpr std::uint32_t kTimer8Base = 0x00040160u;
+constexpr std::uint32_t kTimer8ExtBase = 0x00040174u;
+constexpr std::size_t kTimer8Stride = 0x04u;
+constexpr std::size_t kTimer8Count = 6u;
 constexpr std::size_t kUsbCpuJoinRead = 0x80u;
 constexpr std::size_t kUsbCpuJoinWrite = 0x81u;
 constexpr std::size_t kUsbCpuFifoAccess = 0x82u;
@@ -109,6 +166,26 @@ bool serial_register(std::uint32_t address, std::uint32_t &offset) {
 Bus::Bus(std::size_t ram_size) : ram_(ram_size, 0), vram_(kInternalVramSize, 0) {
   bus_arbiter_regs_[kBusArbiterWaitControl - kBusArbiterRegsBase] = 0x0f;
   sdram_regs_[kSdramSelfRefreshLow] = 0x7f;
+  key_matrix_rows_.fill(0xffu);
+  ad_values_.fill(0x0200u);
+  peripheral_regs_[kInterruptFlagResetMode - kPeripheralRegsBase] = 0x07;
+  peripheral_regs_[kAdEnable - kPeripheralRegsBase] = kAdEnableCnvint;
+  peripheral_regs_[kAdSampling - kPeripheralRegsBase] = 0x03;
+  peripheral_regs_[kAdInterruptMask - kPeripheralRegsBase] = 0xff;
+  update_ad_result_register(0);
+  peripheral_regs_[kKey5Data - kPeripheralRegsBase] = 0x1f;
+  peripheral_regs_[kKey6Data - kPeripheralRegsBase] = 0xff;
+  peripheral_regs_[kPort0Data - kPeripheralRegsBase] = 0xff;
+  peripheral_regs_[0x000402d5u - kPeripheralRegsBase] = 0x7f;
+  port2_data_ = 0xff;
+  peripheral_regs_[kPort3Data - kPeripheralRegsBase] = 0x3f;
+  peripheral_regs_[kPortInputPolarity - kPeripheralRegsBase] = 0xff;
+  peripheral_regs_[kPortInputEdgeLevel - kPeripheralRegsBase] = 0xff;
+  refresh_key_input_match_latches();
+  for (std::size_t factor = 0; factor < port_input_previous_.size(); ++factor) {
+    port_input_previous_[factor] = port_input_sample(factor);
+  }
+  set_ttbr(kRomBase);
 }
 
 void Bus::set_rom(std::vector<std::uint8_t> rom) {
@@ -143,6 +220,164 @@ void Bus::set_unknown_access_limit(std::size_t limit) {
 void Bus::clear_unknown_accesses() {
   unknown_accesses_.clear();
   suppressed_unknown_access_count_ = 0;
+}
+
+void Bus::set_key_input(std::uint8_t k5, std::uint8_t k6) {
+  peripheral_regs_[kKey5Data - kPeripheralRegsBase] = static_cast<std::uint8_t>(k5 & 0x1fu);
+  peripheral_regs_[kKey6Data - kPeripheralRegsBase] = k6;
+  input_interrupts_dirty_ = true;
+}
+
+void Bus::set_key_matrix(std::uint8_t row, std::uint8_t column, bool pressed) {
+  if (row >= key_matrix_rows_.size() || column >= 8u) {
+    return;
+  }
+  const auto mask = static_cast<std::uint8_t>(1u << column);
+  if (pressed) {
+    key_matrix_rows_[row] = static_cast<std::uint8_t>(key_matrix_rows_[row] & ~mask);
+  } else {
+    key_matrix_rows_[row] = static_cast<std::uint8_t>(key_matrix_rows_[row] | mask);
+  }
+}
+
+void Bus::set_ttbr(std::uint32_t value) {
+  value &= 0x0ffffc00u;
+  const auto offset = kTtbrBase - kBusControlRegsBase;
+  bus_control_regs_[offset] = static_cast<std::uint8_t>(value & 0xffu);
+  bus_control_regs_[offset + 1u] = static_cast<std::uint8_t>((value >> 8) & 0xffu);
+  bus_control_regs_[offset + 2u] = static_cast<std::uint8_t>((value >> 16) & 0xffu);
+  bus_control_regs_[offset + 3u] = static_cast<std::uint8_t>((value >> 24) & 0xffu);
+}
+
+std::uint32_t Bus::ttbr() const {
+  const auto offset = kTtbrBase - kBusControlRegsBase;
+  const auto value = static_cast<std::uint32_t>(bus_control_regs_[offset]) |
+                     (static_cast<std::uint32_t>(bus_control_regs_[offset + 1u]) << 8) |
+                     (static_cast<std::uint32_t>(bus_control_regs_[offset + 2u]) << 16) |
+                     (static_cast<std::uint32_t>(bus_control_regs_[offset + 3u]) << 24);
+  return value & 0x0ffffc00u;
+}
+
+void Bus::advance_peripherals(std::uint64_t cycles) {
+  if (input_interrupts_dirty_) {
+    update_input_interrupts();
+    input_interrupts_dirty_ = false;
+  }
+  if (cycles == 0) {
+    return;
+  }
+  for (std::size_t timer = 0; timer < kTimer16Count; ++timer) {
+    advance_timer16(timer, cycles);
+  }
+  for (std::size_t timer = 0; timer < kTimer8Count; ++timer) {
+    advance_timer8(timer, cycles);
+  }
+  advance_clock_timer(cycles);
+  advance_lcdc(cycles);
+}
+
+void Bus::advance_sleep_wakeup(std::uint64_t cycles) {
+  if (input_interrupts_dirty_) {
+    update_input_interrupts();
+    input_interrupts_dirty_ = false;
+  }
+  update_sleep_level_wakeup_interrupts();
+  advance_clock_timer(cycles);
+}
+
+std::vector<InterruptRequest> Bus::interrupt_requests() const {
+  struct Source {
+    std::uint8_t vector;
+    std::uint32_t flag_address;
+    std::uint8_t flag_mask;
+    std::uint32_t enable_address;
+    std::uint8_t enable_mask;
+    std::uint32_t priority_address;
+    bool priority_high_nibble;
+  };
+
+  const auto reg = [&](std::uint32_t address) -> std::uint8_t {
+    if (address >= kPeripheralRegsBase && address < kPeripheralRegsBase + peripheral_regs_.size()) {
+      return peripheral_regs_[address - kPeripheralRegsBase];
+    }
+    return 0;
+  };
+  const auto priority_level = [&](std::uint32_t address, bool high) -> std::uint8_t {
+    const auto value = reg(address);
+    return static_cast<std::uint8_t>((high ? (value >> 4u) : value) & 0x07u);
+  };
+
+  static constexpr Source kSources[] = {
+      {16, 0x00040280u, 0x01u, 0x00040270u, 0x01u, 0x00040260u, false},
+      {17, 0x00040280u, 0x02u, 0x00040270u, 0x02u, 0x00040260u, true},
+      {18, 0x00040280u, 0x04u, 0x00040270u, 0x04u, 0x00040261u, false},
+      {19, 0x00040280u, 0x08u, 0x00040270u, 0x08u, 0x00040261u, true},
+      {20, 0x00040280u, 0x10u, 0x00040270u, 0x10u, 0x00040262u, false},
+      {21, 0x00040280u, 0x20u, 0x00040270u, 0x20u, 0x00040262u, true},
+      {22, 0x00040281u, 0x01u, 0x00040271u, 0x01u, 0x00040263u, false},
+      {23, 0x00040281u, 0x02u, 0x00040271u, 0x02u, 0x00040263u, true},
+      {24, 0x00040281u, 0x04u, 0x00040271u, 0x04u, 0x00040264u, false},
+      {25, 0x00040281u, 0x08u, 0x00040271u, 0x08u, 0x00040264u, true},
+      {26, 0x00040281u, 0x10u, 0x00040271u, 0x10u, 0x00040265u, false},
+      {30, 0x00040282u, 0x04u, 0x00040272u, 0x04u, 0x00040266u, false},
+      {31, 0x00040282u, 0x08u, 0x00040272u, 0x08u, 0x00040266u, false},
+      {34, 0x00040282u, 0x40u, 0x00040272u, 0x40u, 0x00040266u, true},
+      {35, 0x00040282u, 0x80u, 0x00040272u, 0x80u, 0x00040266u, true},
+      {38, 0x00040283u, 0x04u, 0x00040273u, 0x04u, 0x00040267u, false},
+      {39, 0x00040283u, 0x08u, 0x00040273u, 0x08u, 0x00040267u, false},
+      {42, 0x00040283u, 0x40u, 0x00040273u, 0x40u, 0x00040267u, true},
+      {43, 0x00040283u, 0x80u, 0x00040273u, 0x80u, 0x00040267u, true},
+      {46, 0x00040284u, 0x04u, 0x00040274u, 0x04u, 0x00040268u, false},
+      {47, 0x00040284u, 0x08u, 0x00040274u, 0x08u, 0x00040268u, false},
+      {50, 0x00040284u, 0x40u, 0x00040274u, 0x40u, 0x00040268u, true},
+      {51, 0x00040284u, 0x80u, 0x00040274u, 0x80u, 0x00040268u, true},
+      {52, 0x00040285u, 0x01u, 0x00040275u, 0x01u, 0x00040269u, false},
+      {53, 0x00040285u, 0x02u, 0x00040275u, 0x02u, 0x00040269u, false},
+      {54, 0x00040285u, 0x04u, 0x00040275u, 0x04u, 0x00040269u, false},
+      {55, 0x00040285u, 0x08u, 0x00040275u, 0x08u, 0x00040269u, false},
+      {56, 0x00040286u, 0x01u, 0x00040276u, 0x01u, 0x00040269u, true},
+      {57, 0x00040286u, 0x02u, 0x00040276u, 0x02u, 0x00040269u, true},
+      {58, 0x00040286u, 0x04u, 0x00040276u, 0x04u, 0x00040269u, true},
+      {60, 0x00040286u, 0x08u, 0x00040276u, 0x08u, 0x0004026au, false},
+      {61, 0x00040286u, 0x10u, 0x00040276u, 0x10u, 0x0004026au, false},
+      {62, 0x00040286u, 0x20u, 0x00040276u, 0x20u, 0x0004026au, false},
+      {64, 0x00040287u, 0x01u, 0x00040277u, 0x01u, 0x0004026au, true},
+      {65, 0x00040287u, 0x02u, 0x00040277u, 0x02u, 0x0004026bu, false},
+      {68, 0x00040287u, 0x04u, 0x00040277u, 0x04u, 0x0004026cu, false},
+      {69, 0x00040287u, 0x08u, 0x00040277u, 0x08u, 0x0004026cu, true},
+      {70, 0x00040287u, 0x10u, 0x00040277u, 0x10u, 0x0004026du, false},
+      {71, 0x00040287u, 0x20u, 0x00040277u, 0x20u, 0x0004026du, true},
+      {72, 0x00040288u, 0x01u, 0x00040278u, 0x01u, 0x00040269u, false},
+      {73, 0x00040288u, 0x02u, 0x00040278u, 0x02u, 0x00040269u, false},
+      {76, 0x00040289u, 0x01u, 0x00040279u, 0x01u, 0x0004026eu, false},
+      {77, 0x00040289u, 0x02u, 0x00040279u, 0x02u, 0x0004026eu, false},
+      {78, 0x00040289u, 0x04u, 0x00040279u, 0x04u, 0x0004026eu, false},
+      {80, 0x00040289u, 0x08u, 0x00040279u, 0x08u, 0x0004026eu, true},
+      {81, 0x00040289u, 0x10u, 0x00040279u, 0x10u, 0x0004026eu, true},
+      {82, 0x00040289u, 0x20u, 0x00040279u, 0x20u, 0x0004026eu, true},
+      {89, 0x000402a9u, 0x20u, 0x000402a6u, 0x20u, 0x000402a2u, true},
+      {90, 0x000402a9u, 0x40u, 0x000402a6u, 0x40u, 0x000402a3u, false},
+      {91, 0x000402a9u, 0x80u, 0x000402a6u, 0x80u, 0x000402a3u, true},
+      {112, 0x000402abu, 0x01u, 0x000402a7u, 0x01u, 0x000402a4u, false},
+      {113, 0x000402abu, 0x02u, 0x000402a7u, 0x02u, 0x000402a4u, false},
+      {114, 0x000402abu, 0x04u, 0x000402a7u, 0x04u, 0x000402a4u, false},
+  };
+
+  std::vector<InterruptRequest> requests;
+  for (const auto &source : kSources) {
+    if ((reg(source.flag_address) & source.flag_mask) == 0) {
+      continue;
+    }
+    if ((reg(source.enable_address) & source.enable_mask) == 0) {
+      continue;
+    }
+    const auto level = priority_level(source.priority_address, source.priority_high_nibble);
+    if (level == 0) {
+      continue;
+    }
+    requests.push_back({static_cast<std::uint8_t>(source.vector - 16u), level});
+  }
+  return requests;
 }
 
 std::uint16_t Bus::fetch16(std::uint32_t address) {
@@ -380,6 +615,13 @@ Bus::Region Bus::region_for(std::uint32_t address, std::size_t width, std::size_
     offset = address - kRamBase;
     return Region::Ram;
   }
+  if (ram_.size() == kRamSize && address >= kRamBase + ram_.size() && address < kRamMirrorEnd) {
+    const auto relative = address - kRamBase;
+    offset = relative % ram_.size();
+    if (offset <= ram_.size() - width) {
+      return Region::Ram;
+    }
+  }
   if (in_region(kInternalVramBase, vram_.size())) {
     offset = address - kInternalVramBase;
     return Region::Vram;
@@ -407,6 +649,9 @@ bool Bus::is_handled_io8(std::uint32_t address) const {
     return true;
   }
   if (address >= kBusArbiterRegsBase && address < kBusArbiterRegsBase + bus_arbiter_regs_.size()) {
+    return true;
+  }
+  if (address >= kIdmaRegsBase && address < kIdmaRegsEnd) {
     return true;
   }
   if (address >= kHsdmaTriggerSetupBase && address <= kHsdmaSoftwareTrigger) {
@@ -469,6 +714,24 @@ std::uint8_t Bus::read_io8(std::uint32_t address) {
     const auto offset = address - kBusArbiterRegsBase;
     return bus_arbiter_regs_[offset];
   }
+  if (address >= kIdmaRegsBase && address < kIdmaRegsEnd) {
+    switch (address) {
+    case kIdmaBaseLow:
+      return static_cast<std::uint8_t>(idma_base_address_ & 0xffu);
+    case kIdmaBaseLow + 1u:
+      return static_cast<std::uint8_t>((idma_base_address_ >> 8u) & 0xffu);
+    case kIdmaBaseHigh:
+      return static_cast<std::uint8_t>((idma_base_address_ >> 16u) & 0xffu);
+    case kIdmaBaseHigh + 1u:
+      return static_cast<std::uint8_t>((idma_base_address_ >> 24u) & 0x0fu);
+    case kIdmaStart:
+      return idma_start_channel_;
+    case kIdmaEnable:
+      return idma_enable_;
+    default:
+      return 0;
+    }
+  }
   if (address >= kHsdmaTriggerSetupBase && address < kHsdmaTriggerSetupBase + hsdma_trigger_setup_.size()) {
     return hsdma_trigger_setup_[address - kHsdmaTriggerSetupBase];
   }
@@ -529,7 +792,7 @@ std::uint8_t Bus::read_io8(std::uint32_t address) {
 
   switch (address) {
   case kPort2Data:
-    return static_cast<std::uint8_t>(port2_data_ | 0x40u);
+    return port2_data_sample();
   case kPort2Ext:
     return port2_ext_;
   case kAreaAccess:
@@ -553,6 +816,49 @@ std::uint8_t Bus::read_io8(std::uint32_t address) {
   default:
     if (address >= kNandEccParityBase && address <= kNandEccParityEnd) {
       return nand_ecc_parity_byte(address);
+    }
+    if (address == kClockTimerRunStop) {
+      return static_cast<std::uint8_t>(peripheral_regs_[address - kPeripheralRegsBase] & 0x01u);
+    }
+    if (address == kClockTimerInterruptControl) {
+      return peripheral_regs_[address - kPeripheralRegsBase];
+    }
+    if (address == kInterruptFlagResetMode) {
+      return static_cast<std::uint8_t>(peripheral_regs_[address - kPeripheralRegsBase] & 0x07u);
+    }
+    if (address == kKey5Data) {
+      const auto raw = static_cast<std::uint8_t>(peripheral_regs_[address - kPeripheralRegsBase] & 0x1fu);
+      const auto sample = key_matrix_sample();
+      return static_cast<std::uint8_t>((raw & 0x10u) | (raw & sample & 0x0fu));
+    }
+    if (address == kPort0Data) {
+      return port0_data_sample();
+    }
+    if (address == kPort1Data) {
+      return port1_data_sample();
+    }
+    if (address == kPort3Data) {
+      return port3_data_sample();
+    }
+    if (is_ad_register(address)) {
+      return read_ad8(address);
+    }
+    if (const auto mask = interrupt_enable_mask(address); mask != 0) {
+      return static_cast<std::uint8_t>(peripheral_regs_[address - kPeripheralRegsBase] & mask);
+    }
+    if (is_interrupt_flag_register(address)) {
+      return static_cast<std::uint8_t>(peripheral_regs_[address - kPeripheralRegsBase] &
+                                       interrupt_flag_mask(address));
+    }
+    if (is_idma_request_register(address) || is_idma_enable_register(address)) {
+      return static_cast<std::uint8_t>(peripheral_regs_[address - kPeripheralRegsBase] &
+                                       idma_control_mask(address));
+    }
+    {
+      std::size_t timer = 0;
+      if (is_timer8_control(address, timer)) {
+        return static_cast<std::uint8_t>(peripheral_regs_[address - kPeripheralRegsBase] & 0x05u);
+      }
     }
     {
       std::uint32_t serial_offset = 0;
@@ -635,6 +941,46 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
     bus_arbiter_regs_[offset] = value;
     return;
   }
+  if (address >= kIdmaRegsBase && address < kIdmaRegsEnd) {
+    if ((idma_enable_ & 0x01u) == 0) {
+      switch (address) {
+      case kIdmaBaseLow:
+        idma_base_address_ = (idma_base_address_ & 0x0fffff00u) | value;
+        return;
+      case kIdmaBaseLow + 1u:
+        idma_base_address_ =
+            (idma_base_address_ & 0x0fff00ffu) | (static_cast<std::uint32_t>(value) << 8u);
+        return;
+      case kIdmaBaseHigh:
+        idma_base_address_ =
+            (idma_base_address_ & 0x0f00ffffu) | (static_cast<std::uint32_t>(value) << 16u);
+        return;
+      case kIdmaBaseHigh + 1u:
+        idma_base_address_ =
+            (idma_base_address_ & 0x00ffffffu) | ((static_cast<std::uint32_t>(value) & 0x0fu) << 24u);
+        return;
+      default:
+        break;
+      }
+    }
+    if (address == kIdmaStart) {
+      idma_start_channel_ = static_cast<std::uint8_t>(value & 0x7fu);
+      if ((value & 0x80u) != 0) {
+        run_idma_channel(idma_start_channel_, true);
+      }
+      return;
+    }
+    if (address == kIdmaEnable) {
+      idma_enable_ = static_cast<std::uint8_t>(value & 0x01u);
+      if ((idma_enable_ & 0x01u) != 0 && idma_pending_) {
+        const auto channel = idma_pending_channel_;
+        idma_pending_ = false;
+        run_idma_channel(channel, true);
+      }
+      return;
+    }
+    return;
+  }
   if (address >= kHsdmaTriggerSetupBase && address < kHsdmaTriggerSetupBase + hsdma_trigger_setup_.size()) {
     hsdma_trigger_setup_[address - kHsdmaTriggerSetupBase] = value;
     return;
@@ -664,7 +1010,8 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
     const auto channel_offset = offset % kHsdmaChannelStride;
     if (channel < kHsdmaChannelCount && channel_offset == 0x0c && (value & 0x01u) != 0) {
       const auto channel_base = channel * kHsdmaChannelStride;
-      if ((hsdma_regs_[channel_base + 0x0e] & 0x01u) != 0) {
+      if ((hsdma_regs_[channel_base + 0x0e] & 0x01u) != 0 ||
+          should_auto_trigger_hsdma_on_enable(channel)) {
         run_hsdma_channel(channel);
       }
       return;
@@ -752,6 +1099,73 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
     write_nand8(value);
     return;
   default:
+    if (address == kClockTimerRunStop) {
+      if ((value & 0x02u) != 0) {
+        for (std::uint32_t reg = kClockTimerDivider; reg <= kClockTimerDivider + 5u; ++reg) {
+          peripheral_regs_[reg - kPeripheralRegsBase] = 0;
+        }
+        clock_timer_cycle_accum_ = 0;
+      }
+      peripheral_regs_[address - kPeripheralRegsBase] = static_cast<std::uint8_t>(value & 0x01u);
+      return;
+    }
+    if (address == kClockTimerInterruptControl) {
+      auto &reg = peripheral_regs_[address - kPeripheralRegsBase];
+      const auto pending = static_cast<std::uint8_t>(reg & ~value & 0x03u);
+      reg = static_cast<std::uint8_t>((value & 0xfcu) | pending);
+      return;
+    }
+    if (address == kInterruptFlagResetMode) {
+      peripheral_regs_[address - kPeripheralRegsBase] = static_cast<std::uint8_t>(value & 0x07u);
+      return;
+    }
+    if (is_ad_register(address)) {
+      write_ad8(address, value);
+      return;
+    }
+    if (const auto mask = interrupt_enable_mask(address); mask != 0) {
+      peripheral_regs_[address - kPeripheralRegsBase] = static_cast<std::uint8_t>(value & mask);
+      return;
+    }
+    if (is_interrupt_flag_register(address)) {
+      auto &reg = peripheral_regs_[address - kPeripheralRegsBase];
+      const auto mask = interrupt_flag_mask(address);
+      if ((peripheral_regs_[kInterruptFlagResetMode - kPeripheralRegsBase] & 0x01u) != 0) {
+        reg = static_cast<std::uint8_t>(reg & ~(value & mask));
+      } else {
+        reg = static_cast<std::uint8_t>(value & mask);
+      }
+      input_interrupts_dirty_ = true;
+      return;
+    }
+    if (is_idma_request_register(address) || is_idma_enable_register(address)) {
+      const auto mask = idma_control_mask(address);
+      const auto set_only_bit = is_idma_request_register(address) ? 0x02u : 0x04u;
+      auto &reg = peripheral_regs_[address - kPeripheralRegsBase];
+      if ((peripheral_regs_[kInterruptFlagResetMode - kPeripheralRegsBase] & set_only_bit) != 0) {
+        reg = static_cast<std::uint8_t>(reg | (value & mask));
+      } else {
+        reg = static_cast<std::uint8_t>(value & mask);
+      }
+      return;
+    }
+    {
+      std::size_t timer = 0;
+      if (is_timer8_control(address, timer)) {
+        if ((value & 0x02u) != 0) {
+          peripheral_regs_[timer8_counter_address(timer) - kPeripheralRegsBase] =
+              peripheral_regs_[timer8_reload_address(timer) - kPeripheralRegsBase];
+          timer8_cycle_accum_[timer] = 0;
+        }
+        peripheral_regs_[address - kPeripheralRegsBase] = static_cast<std::uint8_t>(value & 0x05u);
+        return;
+      }
+      for (std::size_t index = 0; index < kTimer8Count; ++index) {
+        if (address == timer8_counter_address(index)) {
+          return;
+        }
+      }
+    }
     {
       std::uint32_t serial_offset = 0;
       if (serial_register(address, serial_offset)) {
@@ -771,19 +1185,841 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
         return;
       }
     }
+    if (address >= kPortInputSelectLow && address <= kPortInputEdgeLevel) {
+      peripheral_regs_[address - kPeripheralRegsBase] = value;
+      for (std::size_t factor = 0; factor < port_input_previous_.size(); ++factor) {
+        port_input_previous_[factor] = port_input_sample(factor);
+      }
+      input_interrupts_dirty_ = true;
+      return;
+    }
+    if (address == kKeyInputSelect || address == kKeyInputCompare0 || address == kKeyInputCompare1 ||
+        address == kKeyInputMask0 || address == kKeyInputMask1) {
+      peripheral_regs_[address - kPeripheralRegsBase] = value;
+      refresh_key_input_match_latches();
+      input_interrupts_dirty_ = true;
+      return;
+    }
     if (address >= kPeripheralRegsBase && address < kPeripheralRegsBase + peripheral_regs_.size()) {
       peripheral_regs_[address - kPeripheralRegsBase] = value;
       return;
     }
     if (address >= kBusControlRegsBase && address < kBusControlRegsBase + bus_control_regs_.size()) {
+      if (address >= kTtbrBase && address < kTtbrBase + 4u) {
+        bus_control_regs_[address - kBusControlRegsBase] = value;
+        set_ttbr(ttbr());
+        return;
+      }
+      std::size_t timer = 0;
+      if (is_timer16_control(address, timer)) {
+        const auto base = kTimer16Base + static_cast<std::uint32_t>(timer * kTimer16Stride);
+        if ((value & 0x02u) != 0) {
+          bus_control_regs_[base + 4u - kBusControlRegsBase] = 0;
+          bus_control_regs_[base + 5u - kBusControlRegsBase] = 0;
+          timer16_cycle_accum_[timer] = 0;
+        }
+        bus_control_regs_[address - kBusControlRegsBase] = static_cast<std::uint8_t>(value & ~0x02u);
+        return;
+      }
       bus_control_regs_[address - kBusControlRegsBase] = value;
       return;
     }
     if (address >= kExtendedIoRegsBase && address < kExtendedIoRegsBase + extended_io_regs_.size()) {
       extended_io_regs_[address - kExtendedIoRegsBase] = value;
+      if (address == kKeyScanOutput) {
+        key_scan_output_ = value;
+      }
       return;
     }
     return;
+  }
+}
+
+void Bus::set_interrupt_flag(std::uint32_t address, std::uint8_t mask) {
+  const auto valid_mask = interrupt_flag_mask(address);
+  if (valid_mask == 0 || address < kPeripheralRegsBase ||
+      address >= kPeripheralRegsBase + peripheral_regs_.size()) {
+    return;
+  }
+  peripheral_regs_[address - kPeripheralRegsBase] =
+      static_cast<std::uint8_t>(peripheral_regs_[address - kPeripheralRegsBase] | (mask & valid_mask));
+}
+
+std::uint8_t Bus::interrupt_flag_mask(std::uint32_t address) const {
+  switch (address) {
+  case 0x00040280u:
+    return 0x3fu;
+  case 0x00040281u:
+    return 0x1fu;
+  case 0x00040282u:
+  case 0x00040283u:
+  case 0x00040284u:
+    return 0xccu;
+  case 0x00040285u:
+    return 0x0fu;
+  case 0x00040286u:
+  case 0x00040287u:
+  case 0x00040289u:
+    return 0x3fu;
+  case 0x00040288u:
+    return 0x03u;
+  case 0x000402a9u:
+    return 0xe0u;
+  case 0x000402aau:
+  case 0x000402abu:
+    return 0xffu;
+  default:
+    return 0;
+  }
+}
+
+std::uint8_t Bus::interrupt_enable_mask(std::uint32_t address) const {
+  switch (address) {
+  case 0x00040270u:
+  case 0x00040276u:
+  case 0x00040277u:
+  case 0x00040279u:
+    return 0x3fu;
+  case 0x00040271u:
+    return 0x1fu;
+  case 0x00040272u:
+  case 0x00040273u:
+  case 0x00040274u:
+    return 0xccu;
+  case 0x00040275u:
+    return 0x0fu;
+  case 0x00040278u:
+    return 0x03u;
+  case 0x000402a6u:
+    return 0xe0u;
+  case 0x000402a7u:
+    return 0xffu;
+  default:
+    return 0;
+  }
+}
+
+bool Bus::is_interrupt_flag_register(std::uint32_t address) const {
+  return interrupt_flag_mask(address) != 0;
+}
+
+bool Bus::is_idma_request_register(std::uint32_t address) const {
+  switch (address) {
+  case 0x00040290u:
+  case 0x00040291u:
+  case 0x00040292u:
+  case 0x00040293u:
+  case 0x0004029bu:
+  case 0x000402acu:
+  case 0x000402adu:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool Bus::is_idma_enable_register(std::uint32_t address) const {
+  switch (address) {
+  case 0x00040294u:
+  case 0x00040295u:
+  case 0x00040296u:
+  case 0x00040297u:
+  case 0x0004029cu:
+  case 0x000402aeu:
+  case 0x000402afu:
+    return true;
+  default:
+    return false;
+  }
+}
+
+std::uint8_t Bus::idma_control_mask(std::uint32_t address) const {
+  switch (address) {
+  case 0x00040293u:
+  case 0x00040297u:
+    return 0xefu;
+  case 0x0004029bu:
+  case 0x0004029cu:
+    return 0x3fu;
+  case 0x000402acu:
+  case 0x000402aeu:
+    return 0xe0u;
+  default:
+    return 0xffu;
+  }
+}
+
+bool Bus::is_ad_register(std::uint32_t address) const {
+  return (address >= kAdResultLow && address <= kAdOverwriteFlags) ||
+         (address >= kAdChannelDataBase && address < kAdChannelDataEnd) || address == kAdInterruptMask;
+}
+
+std::uint8_t Bus::read_ad8(std::uint32_t address) {
+  auto &enable = peripheral_regs_[kAdEnable - kPeripheralRegsBase];
+  if (address == kAdResultLow || address == kAdResultHigh) {
+    const auto value = peripheral_regs_[address - kPeripheralRegsBase];
+    enable = static_cast<std::uint8_t>(enable & ~kAdEnableAdf);
+    return value;
+  }
+  if (address >= kAdChannelDataBase && address < kAdChannelDataEnd) {
+    const auto channel = static_cast<std::uint8_t>((address - kAdChannelDataBase) / 2u);
+    const auto value = peripheral_regs_[address - kPeripheralRegsBase];
+    peripheral_regs_[kAdCompleteFlags - kPeripheralRegsBase] =
+        static_cast<std::uint8_t>(peripheral_regs_[kAdCompleteFlags - kPeripheralRegsBase] &
+                                  ~(1u << channel));
+    return value;
+  }
+  if (address == kAdTrigger) {
+    return static_cast<std::uint8_t>((peripheral_regs_[kAdTrigger - kPeripheralRegsBase] &
+                                      kAdTriggerWritableMask) |
+                                     (ad_active_channel_ & 0x07u));
+  }
+  if (address == kAdEnable) {
+    return static_cast<std::uint8_t>(enable & 0x7fu);
+  }
+  if (address == kAdSampling) {
+    return peripheral_regs_[kAdSampling - kPeripheralRegsBase];
+  }
+  if (address == kAdCompleteFlags || address == kAdOverwriteFlags || address == kAdInterruptMask ||
+      address == kAdChannelSelect) {
+    return peripheral_regs_[address - kPeripheralRegsBase];
+  }
+  return 0;
+}
+
+void Bus::write_ad8(std::uint32_t address, std::uint8_t value) {
+  if (address == kAdResultLow || address == kAdResultHigh ||
+      (address >= kAdChannelDataBase && address < kAdChannelDataEnd)) {
+    return;
+  }
+  if (address == kAdTrigger) {
+    peripheral_regs_[kAdTrigger - kPeripheralRegsBase] =
+        static_cast<std::uint8_t>((value & kAdTriggerWritableMask) | (ad_active_channel_ & 0x07u));
+    return;
+  }
+  if (address == kAdChannelSelect) {
+    peripheral_regs_[kAdChannelSelect - kPeripheralRegsBase] = static_cast<std::uint8_t>(value & 0x77u);
+    return;
+  }
+  if (address == kAdEnable) {
+    auto &enable = peripheral_regs_[kAdEnable - kPeripheralRegsBase];
+    enable = static_cast<std::uint8_t>((value & kAdEnableWritableMask) | (enable & kAdEnableAdf));
+    if ((enable & kAdEnableAde) == 0) {
+      enable = static_cast<std::uint8_t>(enable & ~kAdEnableAdst);
+      return;
+    }
+    if ((enable & kAdEnableAdst) != 0) {
+      complete_ad_conversion();
+    }
+    return;
+  }
+  if (address == kAdSampling) {
+    peripheral_regs_[kAdSampling - kPeripheralRegsBase] = value;
+    return;
+  }
+  if (address == kAdCompleteFlags || address == kAdOverwriteFlags) {
+    return;
+  }
+  if (address == kAdInterruptMask) {
+    peripheral_regs_[kAdInterruptMask - kPeripheralRegsBase] = value;
+  }
+}
+
+void Bus::update_ad_result_register(std::uint8_t channel) {
+  channel &= 0x07u;
+  ad_active_channel_ = channel;
+  const auto value = static_cast<std::uint16_t>(ad_values_[channel] & 0x03ffu);
+  peripheral_regs_[kAdResultLow - kPeripheralRegsBase] = static_cast<std::uint8_t>(value & 0xffu);
+  peripheral_regs_[kAdResultHigh - kPeripheralRegsBase] = static_cast<std::uint8_t>((value >> 8u) & 0x03u);
+
+  const auto buffer = kAdChannelDataBase + static_cast<std::uint32_t>(channel) * 2u;
+  peripheral_regs_[buffer - kPeripheralRegsBase] = static_cast<std::uint8_t>(value & 0xffu);
+  peripheral_regs_[buffer + 1u - kPeripheralRegsBase] = static_cast<std::uint8_t>((value >> 8u) & 0x03u);
+}
+
+void Bus::complete_ad_conversion() {
+  auto &enable = peripheral_regs_[kAdEnable - kPeripheralRegsBase];
+  if ((enable & kAdEnableAde) == 0) {
+    enable = static_cast<std::uint8_t>(enable & ~kAdEnableAdst);
+    return;
+  }
+
+  const auto select = peripheral_regs_[kAdChannelSelect - kPeripheralRegsBase];
+  const auto start = static_cast<std::uint8_t>((select >> 4u) & 0x07u);
+  const auto end = static_cast<std::uint8_t>(select & 0x07u);
+  std::uint8_t converted_mask = 0;
+  auto channel = start;
+  while (true) {
+    update_ad_result_register(channel);
+    converted_mask = static_cast<std::uint8_t>(converted_mask | (1u << channel));
+    if (channel == end) {
+      break;
+    }
+    channel = static_cast<std::uint8_t>((channel + 1u) & 0x07u);
+  }
+
+  auto &complete = peripheral_regs_[kAdCompleteFlags - kPeripheralRegsBase];
+  auto &overwrite = peripheral_regs_[kAdOverwriteFlags - kPeripheralRegsBase];
+  overwrite = static_cast<std::uint8_t>(overwrite | (complete & converted_mask));
+  complete = static_cast<std::uint8_t>(complete | converted_mask);
+  enable = static_cast<std::uint8_t>((enable | kAdEnableAdf) & ~kAdEnableAdst);
+  peripheral_regs_[kAdTrigger - kPeripheralRegsBase] =
+      static_cast<std::uint8_t>((peripheral_regs_[kAdTrigger - kPeripheralRegsBase] &
+                                 kAdTriggerWritableMask) |
+                                (ad_active_channel_ & 0x07u));
+
+  if ((enable & kAdEnableCnvint) != 0 &&
+      (converted_mask & peripheral_regs_[kAdInterruptMask - kPeripheralRegsBase]) != 0) {
+    set_interrupt_flag(0x00040287u, 0x01u);
+  }
+}
+
+bool Bus::is_timer16_control(std::uint32_t address, std::size_t &timer) const {
+  if (address < kTimer16Base || address >= kTimer16Base + kTimer16Count * kTimer16Stride) {
+    return false;
+  }
+  const auto offset = address - kTimer16Base;
+  if ((offset % kTimer16Stride) != 6u) {
+    return false;
+  }
+  timer = offset / kTimer16Stride;
+  return true;
+}
+
+std::uint32_t Bus::timer8_control_address(std::size_t timer) const {
+  if (timer < 4u) {
+    return kTimer8Base + static_cast<std::uint32_t>(timer * kTimer8Stride);
+  }
+  return kTimer8ExtBase + static_cast<std::uint32_t>((timer - 4u) * kTimer8Stride);
+}
+
+std::uint32_t Bus::timer8_reload_address(std::size_t timer) const {
+  return timer8_control_address(timer) + 1u;
+}
+
+std::uint32_t Bus::timer8_counter_address(std::size_t timer) const {
+  return timer8_control_address(timer) + 2u;
+}
+
+bool Bus::is_timer8_control(std::uint32_t address, std::size_t &timer) const {
+  for (std::size_t index = 0; index < kTimer8Count; ++index) {
+    if (address == timer8_control_address(index)) {
+      timer = index;
+      return true;
+    }
+  }
+  return false;
+}
+
+std::uint32_t Bus::timer16_divisor(std::size_t timer) const {
+  if (timer >= kTimer16Count) {
+    return 0;
+  }
+  static constexpr std::array<std::uint32_t, 8> kDivisors{1, 2, 4, 16, 64, 256, 1024, 4096};
+  const auto control = peripheral_regs_[0x147u + timer];
+  if ((control & 0x08u) == 0) {
+    return 0;
+  }
+  return kDivisors[control & 0x07u];
+}
+
+std::uint32_t Bus::timer8_divisor(std::size_t timer) const {
+  if (timer >= kTimer8Count) {
+    return 0;
+  }
+
+  static constexpr std::array<std::uint32_t, 8> kT8Psc0{2, 4, 8, 16, 32, 64, 128, 256};
+  static constexpr std::array<std::uint32_t, 8> kT8Psc1{32, 64, 128, 256, 512, 1024, 2048, 4096};
+  static constexpr std::array<std::uint32_t, 8> kT8Psc2{2, 4, 8, 16, 32, 64, 2048, 4096};
+
+  const std::uint32_t address = (timer < 2u) ? 0x0004014du : (timer < 4u ? 0x0004014eu : 0x00040145u);
+  const auto value = peripheral_regs_[address - kPeripheralRegsBase];
+  const bool high_nibble = (timer % 2u) != 0;
+  const auto nibble = static_cast<std::uint8_t>((high_nibble ? (value >> 4u) : value) & 0x0fu);
+  if ((nibble & 0x08u) == 0) {
+    return 0;
+  }
+  const auto select = static_cast<std::uint8_t>(nibble & 0x07u);
+  if (timer == 1u) {
+    return kT8Psc1[select];
+  }
+  if (timer == 2u || timer == 4u) {
+    return kT8Psc2[select];
+  }
+  return kT8Psc0[select];
+}
+
+std::uint8_t Bus::key_matrix_sample() const {
+  std::uint8_t sample = 0xffu;
+  for (std::size_t row = 0; row < key_matrix_rows_.size(); ++row) {
+    if (((key_scan_output_ >> row) & 0x01u) == 0) {
+      sample = static_cast<std::uint8_t>(sample & key_matrix_rows_[row]);
+    }
+  }
+  return sample;
+}
+
+std::uint8_t Bus::port0_data_sample() const {
+  const auto raw = peripheral_regs_[kPort0Data - kPeripheralRegsBase];
+  const auto control = peripheral_regs_[kPort0Control - kPeripheralRegsBase];
+  const auto external =
+      static_cast<std::uint8_t>((0xffu & 0x0fu) | (key_matrix_sample() & 0xf0u));
+  return static_cast<std::uint8_t>((raw & control) | (external & ~control));
+}
+
+std::uint8_t Bus::port1_data_sample() const {
+  const auto raw = static_cast<std::uint8_t>(peripheral_regs_[kPort1Data - kPeripheralRegsBase] & 0x7fu);
+  const auto control = static_cast<std::uint8_t>(peripheral_regs_[kPort1Control - kPeripheralRegsBase] & 0x7fu);
+  return static_cast<std::uint8_t>(((raw & control) | (0x7fu & ~control)) & 0x7fu);
+}
+
+std::uint8_t Bus::port2_data_sample() const {
+  return static_cast<std::uint8_t>((port2_data_ & port2_ext_) | (0xffu & ~port2_ext_));
+}
+
+std::uint8_t Bus::port3_data_sample() const {
+  const auto raw = static_cast<std::uint8_t>(peripheral_regs_[kPort3Data - kPeripheralRegsBase] & 0x3fu);
+  const auto control = static_cast<std::uint8_t>(peripheral_regs_[kPort3Control - kPeripheralRegsBase] & 0x3fu);
+  return static_cast<std::uint8_t>(((raw & control) | (0x3fu & ~control)) & 0x3fu);
+}
+
+std::uint8_t Bus::key_input_group(std::size_t system) const {
+  const auto k5 = static_cast<std::uint8_t>(peripheral_regs_[kKey5Data - kPeripheralRegsBase] & 0x1fu);
+  const auto k6 = peripheral_regs_[kKey6Data - kPeripheralRegsBase];
+  const auto p0 = port0_data_sample();
+  const auto p2 = port2_data_sample();
+  const auto selector =
+      static_cast<std::uint8_t>((peripheral_regs_[kKeyInputSelect - kPeripheralRegsBase] >> (system == 0 ? 0u : 2u)) &
+                                0x03u);
+
+  if (system == 0) {
+    switch (selector) {
+    case 0:
+      return k5;
+    case 1:
+      return static_cast<std::uint8_t>(k6 & 0x1fu);
+    case 2:
+      return static_cast<std::uint8_t>(p0 & 0x1fu);
+    default:
+      return static_cast<std::uint8_t>(p2 & 0x1fu);
+    }
+  }
+
+  switch (selector) {
+  case 0:
+    return static_cast<std::uint8_t>(k6 & 0x0fu);
+  case 1:
+    return static_cast<std::uint8_t>((k6 >> 4u) & 0x0fu);
+  case 2:
+    return static_cast<std::uint8_t>((p0 >> 4u) & 0x0fu);
+  default:
+    return static_cast<std::uint8_t>((p2 >> 4u) & 0x0fu);
+  }
+}
+
+bool Bus::key_input_matches(std::size_t system) const {
+  if (system >= key_input_matched_.size()) {
+    return false;
+  }
+  const auto value_mask = static_cast<std::uint8_t>(system == 0 ? 0x1fu : 0x0fu);
+  const auto compare_address = system == 0 ? kKeyInputCompare0 : kKeyInputCompare1;
+  const auto mask_address = system == 0 ? kKeyInputMask0 : kKeyInputMask1;
+  const auto input = static_cast<std::uint8_t>(key_input_group(system) & value_mask);
+  const auto compare = static_cast<std::uint8_t>(peripheral_regs_[compare_address - kPeripheralRegsBase] & value_mask);
+  const auto mask = static_cast<std::uint8_t>(peripheral_regs_[mask_address - kPeripheralRegsBase] & value_mask);
+  return static_cast<std::uint8_t>((input ^ compare) & mask) == 0;
+}
+
+bool Bus::port_input_sample(std::size_t factor) const {
+  if (factor >= port_input_previous_.size()) {
+    return false;
+  }
+
+  const auto select_address = factor < 4u ? kPortInputSelectLow : kPortInputSelectHigh;
+  const auto shift = static_cast<unsigned>((factor % 4u) * 2u);
+  const auto selector = static_cast<std::uint8_t>((peripheral_regs_[select_address - kPeripheralRegsBase] >> shift) &
+                                                 0x03u);
+  const auto k5 = peripheral_regs_[kKey5Data - kPeripheralRegsBase];
+  const auto k6 = peripheral_regs_[kKey6Data - kPeripheralRegsBase];
+  const auto p0 = port0_data_sample();
+  const auto p2 = port2_data_sample();
+  const auto p3 = port3_data_sample();
+
+  const auto bit = [](std::uint8_t value, std::size_t index) {
+    return ((value >> index) & 0x01u) != 0;
+  };
+
+  if (factor < 4u) {
+    switch (selector) {
+    case 0:
+      return bit(k6, factor);
+    case 1:
+      return bit(k5, factor);
+    case 2:
+      return bit(p0, factor);
+    default:
+      return bit(p2, factor);
+    }
+  }
+
+  switch (selector) {
+  case 0:
+    return bit(k6, factor);
+  case 1:
+    if (factor == 4u) {
+      return bit(k5, 4u);
+    }
+    return bit(p3, factor - 4u);
+  case 2:
+    return bit(p0, factor);
+  default:
+    return bit(p2, factor);
+  }
+}
+
+void Bus::refresh_key_input_match_latches() {
+  for (std::size_t system = 0; system < key_input_matched_.size(); ++system) {
+    key_input_matched_[system] = key_input_matches(system);
+  }
+}
+
+void Bus::update_input_interrupts() {
+  for (std::size_t system = 0; system < key_input_matched_.size(); ++system) {
+    const auto matched = key_input_matches(system);
+    if (key_input_matched_[system] && !matched) {
+      set_interrupt_flag(0x00040280u, static_cast<std::uint8_t>(system == 0 ? 0x10u : 0x20u));
+    }
+    key_input_matched_[system] = matched;
+  }
+
+  for (std::size_t factor = 0; factor < port_input_previous_.size(); ++factor) {
+    const auto sample = port_input_sample(factor);
+    const auto mask = static_cast<std::uint8_t>(1u << factor);
+    const auto active_high = (peripheral_regs_[kPortInputPolarity - kPeripheralRegsBase] & mask) != 0;
+    const auto edge_selected = (peripheral_regs_[kPortInputEdgeLevel - kPeripheralRegsBase] & mask) != 0;
+    const auto active = sample == active_high;
+    bool should_set = false;
+    if (edge_selected) {
+      should_set = port_input_previous_[factor] != sample && active;
+    } else {
+      should_set = active;
+    }
+    port_input_previous_[factor] = sample;
+    if (!should_set) {
+      continue;
+    }
+
+    if (factor < 4u) {
+      set_interrupt_flag(0x00040280u, static_cast<std::uint8_t>(1u << factor));
+    } else {
+      set_interrupt_flag(0x00040287u, static_cast<std::uint8_t>(1u << (factor - 2u)));
+    }
+  }
+}
+
+void Bus::update_sleep_level_wakeup_interrupts() {
+  for (std::size_t system = 0; system < key_input_matched_.size(); ++system) {
+    if (!key_input_matches(system)) {
+      set_interrupt_flag(0x00040280u, static_cast<std::uint8_t>(system == 0 ? 0x10u : 0x20u));
+    }
+  }
+
+  for (std::size_t factor = 0; factor < port_input_previous_.size(); ++factor) {
+    const auto mask = static_cast<std::uint8_t>(1u << factor);
+    const auto active_high = (peripheral_regs_[kPortInputPolarity - kPeripheralRegsBase] & mask) != 0;
+    if (port_input_sample(factor) != active_high) {
+      continue;
+    }
+
+    if (factor < 4u) {
+      set_interrupt_flag(0x00040280u, mask);
+    } else {
+      set_interrupt_flag(0x00040287u, static_cast<std::uint8_t>(1u << (factor - 2u)));
+    }
+  }
+}
+
+void Bus::advance_timer16(std::size_t timer, std::uint64_t cycles) {
+  if (timer >= kTimer16Count) {
+    return;
+  }
+
+  const auto base = kTimer16Base + static_cast<std::uint32_t>(timer * kTimer16Stride);
+  const auto control = bus_control_regs_[base + 6u - kBusControlRegsBase];
+  const auto divisor = timer16_divisor(timer);
+  if ((control & 0x01u) == 0 || divisor == 0) {
+    return;
+  }
+
+  auto &accum = timer16_cycle_accum_[timer];
+  accum += cycles;
+  std::uint64_t ticks = accum / divisor;
+  accum %= divisor;
+  if (ticks == 0) {
+    return;
+  }
+  if (ticks > 0x10000u) {
+    ticks = 0x10000u;
+  }
+
+  const auto reg16 = [&](std::uint32_t offset) -> std::uint16_t {
+    const auto index = static_cast<std::size_t>(base + offset - kBusControlRegsBase);
+    return static_cast<std::uint16_t>(bus_control_regs_[index] |
+                                      (static_cast<std::uint16_t>(bus_control_regs_[index + 1u]) << 8));
+  };
+  const auto write16 = [&](std::uint32_t offset, std::uint16_t value) {
+    const auto index = static_cast<std::size_t>(base + offset - kBusControlRegsBase);
+    bus_control_regs_[index] = static_cast<std::uint8_t>(value & 0xffu);
+    bus_control_regs_[index + 1u] = static_cast<std::uint8_t>((value >> 8) & 0xffu);
+  };
+
+  const auto compare_a = reg16(0);
+  const auto compare_b = reg16(2);
+  auto counter = reg16(4);
+  const auto flag_address = 0x00040282u + static_cast<std::uint32_t>(timer / 2u);
+  const auto flag_b = static_cast<std::uint8_t>((timer % 2u) == 0 ? 0x04u : 0x40u);
+  const auto flag_a = static_cast<std::uint8_t>((timer % 2u) == 0 ? 0x08u : 0x80u);
+
+  for (std::uint64_t tick = 0; tick < ticks; ++tick) {
+    counter = static_cast<std::uint16_t>(counter + 1u);
+    if (counter == compare_b) {
+      set_interrupt_flag(flag_address, flag_b);
+    }
+    if (counter == compare_a) {
+      set_interrupt_flag(flag_address, flag_a);
+    }
+  }
+  write16(4, counter);
+}
+
+void Bus::advance_timer8(std::size_t timer, std::uint64_t cycles) {
+  if (timer >= kTimer8Count) {
+    return;
+  }
+
+  const auto control_address = timer8_control_address(timer);
+  const auto control = peripheral_regs_[control_address - kPeripheralRegsBase];
+  const auto divisor = timer8_divisor(timer);
+  if ((control & 0x01u) == 0 || divisor == 0) {
+    return;
+  }
+
+  auto &accum = timer8_cycle_accum_[timer];
+  accum += cycles;
+  std::uint64_t ticks = accum / divisor;
+  accum %= divisor;
+  if (ticks == 0) {
+    return;
+  }
+  if (ticks > 0x100u) {
+    ticks = 0x100u;
+  }
+
+  const auto reload = peripheral_regs_[timer8_reload_address(timer) - kPeripheralRegsBase];
+  auto counter = peripheral_regs_[timer8_counter_address(timer) - kPeripheralRegsBase];
+  bool underflow = false;
+  for (std::uint64_t tick = 0; tick < ticks; ++tick) {
+    if (counter == 0) {
+      counter = reload;
+      underflow = true;
+    } else {
+      --counter;
+    }
+  }
+  peripheral_regs_[timer8_counter_address(timer) - kPeripheralRegsBase] = counter;
+  if (underflow) {
+    if (timer < 4u) {
+      set_interrupt_flag(0x00040285u, static_cast<std::uint8_t>(1u << timer));
+    } else {
+      set_interrupt_flag(0x00040288u, static_cast<std::uint8_t>(1u << (timer - 4u)));
+    }
+  }
+}
+
+void Bus::advance_clock_timer(std::uint64_t cycles) {
+  if ((peripheral_regs_[kClockTimerRunStop - kPeripheralRegsBase] & 0x01u) == 0) {
+    return;
+  }
+
+  clock_timer_cycle_accum_ += cycles;
+  const auto ticks = clock_timer_cycle_accum_ / 1024u;
+  clock_timer_cycle_accum_ %= 1024u;
+  if (ticks == 0) {
+    return;
+  }
+
+  auto &divider = peripheral_regs_[kClockTimerDivider - kPeripheralRegsBase];
+  divider = static_cast<std::uint8_t>(divider + ticks);
+  const auto interrupt_control = peripheral_regs_[kClockTimerInterruptControl - kPeripheralRegsBase];
+  if (((interrupt_control >> 5u) & 0x07u) != 0x07u) {
+    peripheral_regs_[kClockTimerInterruptControl - kPeripheralRegsBase] =
+        static_cast<std::uint8_t>(interrupt_control | 0x02u);
+    set_interrupt_flag(0x00040287u, 0x02u);
+  }
+}
+
+void Bus::advance_lcdc(std::uint64_t cycles) {
+  if ((lcdc_regs_[kLcdcFrameInterruptHigh - kLcdcRegsBase] & 0x80u) == 0) {
+    return;
+  }
+  lcdc_cycle_accum_ += cycles;
+  while (lcdc_cycle_accum_ >= kLcdcFrameCycles) {
+    lcdc_cycle_accum_ -= kLcdcFrameCycles;
+    request_lcdc_frame();
+  }
+}
+
+void Bus::request_lcdc_frame() {
+  lcdc_regs_[kLcdcStatusHigh - kLcdcRegsBase] =
+      static_cast<std::uint8_t>(lcdc_regs_[kLcdcStatusHigh - kLcdcRegsBase] | 0x80u);
+  if ((lcdc_regs_[kLcdcFrameInterruptHigh - kLcdcRegsBase] & 0x80u) == 0) {
+    return;
+  }
+
+  set_interrupt_flag(0x000402a9u, 0x20u);
+  const auto lcdc_idma_request = peripheral_regs_[0x000402acu - kPeripheralRegsBase];
+  const auto lcdc_idma_enable = peripheral_regs_[0x000402aeu - kPeripheralRegsBase];
+  if ((lcdc_idma_request & 0x20u) != 0 && (lcdc_idma_enable & 0x20u) != 0) {
+    run_idma_channel(43u, false, 0x000402a9u, 0x20u, 0x000402acu, 0x20u, 0x000402aeu, 0x20u);
+  }
+}
+
+void Bus::run_idma_channel(std::uint8_t channel, bool software_trigger, std::uint32_t factor_flag_address,
+                           std::uint8_t factor_flag_mask, std::uint32_t request_address,
+                           std::uint8_t request_mask, std::uint32_t enable_address,
+                           std::uint8_t enable_mask) {
+  if ((idma_enable_ & 0x01u) == 0) {
+    if (software_trigger) {
+      idma_pending_ = true;
+      idma_pending_channel_ = channel;
+    }
+    return;
+  }
+
+  const auto update_address = [](std::uint32_t address, std::uint8_t mode, std::uint32_t size) {
+    address &= 0x0fffffffu;
+    if (mode == 0x01u) {
+      return static_cast<std::uint32_t>((address - size) & 0x0fffffffu);
+    }
+    if (mode == 0x02u || mode == 0x03u) {
+      return static_cast<std::uint32_t>((address + size) & 0x0fffffffu);
+    }
+    return address;
+  };
+
+  const auto transfer_unit = [&](std::uint32_t &source, std::uint32_t &destination, std::uint8_t source_increment,
+                                 std::uint8_t destination_increment, std::uint32_t size) {
+    if (size == 2u) {
+      const auto value = read16(source);
+      write16(destination, value);
+    } else {
+      const auto value = read8(source);
+      write8(destination, value);
+    }
+    source = update_address(source, source_increment, size);
+    destination = update_address(destination, destination_increment, size);
+  };
+
+  bool transfer_counter_zero = false;
+  bool interrupt_enabled = true;
+  auto current_channel = static_cast<std::uint8_t>(channel & 0x7fu);
+
+  for (std::size_t linked = 0; linked < 128u; ++linked) {
+    const auto control_address =
+        static_cast<std::uint32_t>((idma_base_address_ & 0x0ffffffcu) + current_channel * 12u);
+    auto control0 = read32(control_address);
+    auto control1 = read32(control_address + 4u);
+    auto control2 = read32(control_address + 8u);
+
+    const bool link_enabled = (control0 & 0x80000000u) != 0;
+    const auto link_channel = static_cast<std::uint8_t>((control0 >> 24u) & 0x7fu);
+    const bool channel_interrupt_enabled = (control1 & 0x80000000u) != 0;
+    const auto unit_size = (control1 & 0x40000000u) != 0 ? 2u : 1u;
+    const auto source_increment = static_cast<std::uint8_t>((control1 >> 28u) & 0x03u);
+    const auto destination_increment = static_cast<std::uint8_t>((control2 >> 28u) & 0x03u);
+    const auto mode = static_cast<std::uint8_t>((control2 >> 30u) & 0x03u);
+    auto source = static_cast<std::uint32_t>(control1 & 0x0fffffffu);
+    auto destination = static_cast<std::uint32_t>(control2 & 0x0fffffffu);
+    transfer_counter_zero = false;
+    interrupt_enabled = interrupt_enabled && channel_interrupt_enabled;
+
+    if (mode == 0x00u) {
+      auto count = control0 & 0x00ffffffu;
+      transfer_unit(source, destination, source_increment, destination_increment, unit_size);
+      count = static_cast<std::uint32_t>((count - 1u) & 0x00ffffffu);
+      transfer_counter_zero = count == 0;
+      control0 = (control0 & 0xff000000u) | count;
+    } else if (mode == 0x01u) {
+      auto count = control0 & 0x00ffffffu;
+      std::uint32_t guard = 0;
+      do {
+        transfer_unit(source, destination, source_increment, destination_increment, unit_size);
+        count = static_cast<std::uint32_t>((count - 1u) & 0x00ffffffu);
+        guard += 1u;
+      } while (count != 0 && guard < 0x100000u);
+      transfer_counter_zero = count == 0;
+      control0 = (control0 & 0xff000000u) | count;
+    } else if (mode == 0x02u) {
+      auto transfer_count = static_cast<std::uint32_t>((control0 >> 8u) & 0xffffu);
+      const auto block_length = static_cast<std::uint32_t>(control0 & 0xffu);
+      const auto initial_source = source;
+      const auto initial_destination = destination;
+      const auto units = block_length == 0 ? 256u : block_length;
+      for (std::uint32_t unit = 0; unit < units; ++unit) {
+        transfer_unit(source, destination, source_increment, destination_increment, unit_size);
+      }
+      if (source_increment == 0x02u) {
+        source = initial_source;
+      }
+      if (destination_increment == 0x02u) {
+        destination = initial_destination;
+      }
+      transfer_count = static_cast<std::uint32_t>((transfer_count - 1u) & 0xffffu);
+      transfer_counter_zero = transfer_count == 0;
+      control0 = (control0 & 0xff0000ffu) | (transfer_count << 8u);
+    } else {
+      break;
+    }
+
+    control1 = (control1 & 0xf0000000u) | (source & 0x0fffffffu);
+    control2 = (control2 & 0xf0000000u) | (destination & 0x0fffffffu);
+    write32(control_address, control0);
+    write32(control_address + 4u, control1);
+    write32(control_address + 8u, control2);
+
+    if (!link_enabled) {
+      break;
+    }
+    current_channel = link_channel;
+  }
+
+  idma_start_channel_ = static_cast<std::uint8_t>(channel & 0x7fu);
+  if (software_trigger) {
+    if (transfer_counter_zero && interrupt_enabled) {
+      set_interrupt_flag(0x00040281u, 0x10u);
+    }
+    return;
+  }
+
+  if (factor_flag_address == 0) {
+    return;
+  }
+  auto &factor_flag = peripheral_regs_[factor_flag_address - kPeripheralRegsBase];
+  if (!transfer_counter_zero) {
+    factor_flag = static_cast<std::uint8_t>(factor_flag & ~factor_flag_mask);
+    return;
+  }
+  if (interrupt_enabled) {
+    if (request_address >= kPeripheralRegsBase && request_address < kPeripheralRegsBase + peripheral_regs_.size()) {
+      peripheral_regs_[request_address - kPeripheralRegsBase] =
+          static_cast<std::uint8_t>(peripheral_regs_[request_address - kPeripheralRegsBase] & ~request_mask);
+    }
+  } else {
+    factor_flag = static_cast<std::uint8_t>(factor_flag & ~factor_flag_mask);
+    if (enable_address >= kPeripheralRegsBase && enable_address < kPeripheralRegsBase + peripheral_regs_.size()) {
+      peripheral_regs_[enable_address - kPeripheralRegsBase] =
+          static_cast<std::uint8_t>(peripheral_regs_[enable_address - kPeripheralRegsBase] & ~enable_mask);
+    }
   }
 }
 
@@ -1012,6 +2248,35 @@ void Bus::update_nand_ecc(std::uint8_t value) {
   if (nand_ecc_byte_count_ >= 512u) {
     nand_ecc_ready_ = true;
   }
+}
+
+bool Bus::should_auto_trigger_hsdma_on_enable(std::size_t channel) const {
+  if (channel != 2u) {
+    return false;
+  }
+
+  const auto base = channel * kHsdmaChannelStride;
+  const auto read_reg16 = [&](std::size_t offset) -> std::uint16_t {
+    return static_cast<std::uint16_t>(hsdma_regs_[offset] |
+                                      (static_cast<std::uint16_t>(hsdma_regs_[offset + 1]) << 8));
+  };
+
+  const auto counter = read_reg16(base + 0x00);
+  const auto control = read_reg16(base + 0x02);
+  const auto source_low = read_reg16(base + 0x04);
+  const auto source_high = read_reg16(base + 0x06);
+  const auto dest_high = read_reg16(base + 0x0a);
+
+  const bool dual_address = (control & 0x8000u) != 0;
+  const auto transfer_mode = static_cast<std::uint8_t>((dest_high >> 14) & 0x03u);
+  const auto source_inc_mode = static_cast<std::uint8_t>((source_high >> 12) & 0x03u);
+  const auto dest_inc_mode = static_cast<std::uint8_t>((dest_high >> 12) & 0x03u);
+  const bool byte_width = (source_high & 0x4000u) == 0;
+  const auto source = static_cast<std::uint32_t>(((source_high & 0x0fffu) << 16) | source_low);
+
+  return dual_address && transfer_mode == 0x01u && byte_width && source_inc_mode == 0x00u &&
+         (dest_inc_mode == 0x02u || dest_inc_mode == 0x03u) && counter != 0 &&
+         source == kNandDataAddress;
 }
 
 void Bus::run_hsdma_channel(std::size_t channel) {

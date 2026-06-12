@@ -16,6 +16,11 @@ struct UnknownAccess {
   std::uint32_t value;
 };
 
+struct InterruptRequest {
+  std::uint8_t index = 0;
+  std::uint8_t level = 0;
+};
+
 class Bus {
 public:
   static constexpr std::uint32_t kRamBase = 0x00000000u;
@@ -32,6 +37,11 @@ public:
   void set_sdram_size(std::size_t size);
   void set_unknown_access_limit(std::size_t limit);
   void clear_unknown_accesses();
+  void advance_peripherals(std::uint64_t cycles);
+  void advance_sleep_wakeup(std::uint64_t cycles);
+  void set_key_input(std::uint8_t k5, std::uint8_t k6);
+  void set_key_matrix(std::uint8_t row, std::uint8_t column, bool pressed);
+  void set_ttbr(std::uint32_t value);
 
   [[nodiscard]] const std::vector<std::uint8_t> &ram() const { return ram_; }
   [[nodiscard]] std::vector<std::uint8_t> &ram() { return ram_; }
@@ -42,6 +52,8 @@ public:
   [[nodiscard]] const std::vector<std::uint8_t> &rom() const { return rom_; }
   [[nodiscard]] const std::vector<UnknownAccess> &unknown_accesses() const { return unknown_accesses_; }
   [[nodiscard]] std::uint64_t suppressed_unknown_access_count() const { return suppressed_unknown_access_count_; }
+  [[nodiscard]] std::vector<InterruptRequest> interrupt_requests() const;
+  [[nodiscard]] std::uint32_t ttbr() const;
 
   [[nodiscard]] std::uint16_t fetch16(std::uint32_t address);
   [[nodiscard]] std::uint8_t read8(std::uint32_t address);
@@ -67,6 +79,7 @@ private:
   void write_io8(std::uint32_t address, std::uint8_t value);
   [[nodiscard]] std::uint8_t read_nand8();
   void write_nand8(std::uint8_t value);
+  [[nodiscard]] bool should_auto_trigger_hsdma_on_enable(std::size_t channel) const;
   [[nodiscard]] std::uint8_t nand_byte_at(std::uint32_t physical_offset) const;
   [[nodiscard]] std::uint8_t nand_ecc_parity_byte(std::uint32_t address) const;
   void update_nand_read_offset();
@@ -74,6 +87,45 @@ private:
   void reset_nand_ecc();
   void update_nand_ecc(std::uint8_t value);
   void run_hsdma_channel(std::size_t channel);
+  void set_interrupt_flag(std::uint32_t address, std::uint8_t mask);
+  [[nodiscard]] std::uint8_t interrupt_flag_mask(std::uint32_t address) const;
+  [[nodiscard]] std::uint8_t interrupt_enable_mask(std::uint32_t address) const;
+  [[nodiscard]] bool is_interrupt_flag_register(std::uint32_t address) const;
+  [[nodiscard]] bool is_idma_request_register(std::uint32_t address) const;
+  [[nodiscard]] bool is_idma_enable_register(std::uint32_t address) const;
+  [[nodiscard]] std::uint8_t idma_control_mask(std::uint32_t address) const;
+  [[nodiscard]] bool is_ad_register(std::uint32_t address) const;
+  [[nodiscard]] std::uint8_t read_ad8(std::uint32_t address);
+  void write_ad8(std::uint32_t address, std::uint8_t value);
+  void update_ad_result_register(std::uint8_t channel);
+  void complete_ad_conversion();
+  [[nodiscard]] bool is_timer16_control(std::uint32_t address, std::size_t &timer) const;
+  [[nodiscard]] bool is_timer8_control(std::uint32_t address, std::size_t &timer) const;
+  [[nodiscard]] std::uint32_t timer8_control_address(std::size_t timer) const;
+  [[nodiscard]] std::uint32_t timer8_reload_address(std::size_t timer) const;
+  [[nodiscard]] std::uint32_t timer8_counter_address(std::size_t timer) const;
+  [[nodiscard]] std::uint32_t timer16_divisor(std::size_t timer) const;
+  [[nodiscard]] std::uint32_t timer8_divisor(std::size_t timer) const;
+  [[nodiscard]] std::uint8_t port0_data_sample() const;
+  [[nodiscard]] std::uint8_t port1_data_sample() const;
+  [[nodiscard]] std::uint8_t port2_data_sample() const;
+  [[nodiscard]] std::uint8_t port3_data_sample() const;
+  [[nodiscard]] std::uint8_t key_input_group(std::size_t system) const;
+  [[nodiscard]] bool key_input_matches(std::size_t system) const;
+  [[nodiscard]] bool port_input_sample(std::size_t factor) const;
+  [[nodiscard]] std::uint8_t key_matrix_sample() const;
+  void refresh_key_input_match_latches();
+  void update_input_interrupts();
+  void update_sleep_level_wakeup_interrupts();
+  void advance_timer16(std::size_t timer, std::uint64_t cycles);
+  void advance_timer8(std::size_t timer, std::uint64_t cycles);
+  void advance_clock_timer(std::uint64_t cycles);
+  void advance_lcdc(std::uint64_t cycles);
+  void request_lcdc_frame();
+  void run_idma_channel(std::uint8_t channel, bool software_trigger, std::uint32_t factor_flag_address = 0,
+                        std::uint8_t factor_flag_mask = 0, std::uint32_t request_address = 0,
+                        std::uint8_t request_mask = 0, std::uint32_t enable_address = 0,
+                        std::uint8_t enable_mask = 0);
   void log_unknown(UnknownAccess::Kind kind, std::uint32_t address, std::uint32_t value = 0);
 
   std::vector<std::uint8_t> ram_;
@@ -106,9 +158,25 @@ private:
   std::array<std::uint8_t, 0x100> usb_regs_{};
   std::array<std::vector<std::uint8_t>, 5> usb_cpu_fifos_{};
   std::array<std::uint8_t, 0x100> bus_arbiter_regs_{};
-  std::array<std::uint8_t, 0x12> sdram_regs_{};
+  std::array<std::uint8_t, 0x20> sdram_regs_{};
+  std::array<std::uint8_t, 8> key_matrix_rows_{};
+  std::uint8_t key_scan_output_ = 0xff;
+  std::uint32_t idma_base_address_ = 0x00c003a0u;
+  std::uint8_t idma_start_channel_ = 0;
+  std::uint8_t idma_enable_ = 0;
+  bool idma_pending_ = false;
+  std::uint8_t idma_pending_channel_ = 0;
   std::array<std::uint8_t, 2> hsdma_trigger_setup_{};
   std::array<std::uint8_t, 0x40> hsdma_regs_{};
+  std::array<bool, 2> key_input_matched_{};
+  std::array<bool, 8> port_input_previous_{};
+  std::array<std::uint16_t, 8> ad_values_{};
+  std::uint8_t ad_active_channel_ = 0;
+  bool input_interrupts_dirty_ = true;
+  std::array<std::uint64_t, 6> timer16_cycle_accum_{};
+  std::array<std::uint64_t, 6> timer8_cycle_accum_{};
+  std::uint64_t clock_timer_cycle_accum_ = 0;
+  std::uint64_t lcdc_cycle_accum_ = 0;
   std::size_t unknown_access_limit_ = 0;
   std::uint64_t suppressed_unknown_access_count_ = 0;
   std::vector<UnknownAccess> unknown_accesses_;

@@ -26,7 +26,11 @@ std::string format_undefined(std::uint32_t pc, std::uint16_t op, const char *rea
 }
 
 std::uint32_t align_pc(std::uint32_t pc) {
-  return pc & 0xfffffffeu;
+  return pc & 0x0ffffffeu;
+}
+
+bool data_address_aligned(std::uint32_t address, unsigned size) {
+  return size <= 1 || (address & (size - 1u)) == 0;
 }
 
 std::uint32_t rotl32(std::uint32_t value, unsigned count) {
@@ -149,6 +153,7 @@ void CpuState::clear() {
   delay.clear();
   repeat.clear();
   external_interrupt.clear();
+  halt_mode = HaltMode::None;
   halted = false;
   faulted = false;
   cycles = 0;
@@ -156,7 +161,7 @@ void CpuState::clear() {
 
 void Cpu::reset() {
   state_.clear();
-  state_.pc = bus_.read32(Bus::kRomBase);
+  state_.pc = align_pc(bus_.read32(Bus::kRomBase));
 }
 
 StepResult Cpu::step() {
@@ -222,7 +227,7 @@ StepResult Cpu::step() {
     }
   }
 
-  if (result.ok && completing_delay && !state_.halted && !state_.faulted) {
+  if (result.ok && completing_delay && !state_.halted && !state_.faulted && state_.pc == pc + 2u) {
     state_.delay.clear();
     state_.pc = align_pc(delayed_target);
   }
@@ -267,6 +272,9 @@ std::uint32_t Cpu::sp_relative_address(std::uint16_t op, unsigned scale) const {
   if (!state_.ext.pending) {
     displacement *= scale;
   }
+  if (scale > 1) {
+    displacement &= ~(scale - 1u);
+  }
   return state_.sp + displacement;
 }
 
@@ -274,6 +282,9 @@ std::uint32_t Cpu::dp_relative_address(std::uint16_t op, unsigned scale) const {
   std::uint32_t displacement = (state_.ext.value << 6) | bits(op, 4, 6);
   if (!state_.ext.pending) {
     displacement *= scale;
+  }
+  if (scale > 1) {
+    displacement &= ~(scale - 1u);
   }
   return state_.dp + displacement;
 }
@@ -321,7 +332,9 @@ void Cpu::enter_trap(std::uint8_t vector) {
   push32(state_.pc);
   push32(state_.psr.value());
   state_.psr.set_ie(false);
+  state_.halt_mode = HaltMode::None;
   state_.halted = false;
+  state_.ttbr = bus_.ttbr();
   state_.pc = align_pc(bus_.read32(state_.ttbr + static_cast<std::uint32_t>(vector) * 4u));
 }
 
@@ -365,6 +378,15 @@ bool Cpu::accept_pending_external_interrupt() {
   return true;
 }
 
+StepResult Cpu::address_error(std::uint32_t pc, std::uint16_t op) {
+  state_.pc = pc;
+  state_.ext.clear();
+  state_.delay.clear();
+  enter_trap(6);
+  state_.cycles += 4;
+  return {true, pc, op, {}};
+}
+
 StepResult Cpu::undefined(std::uint32_t pc, std::uint16_t op, const char *reason) {
   state_.faulted = true;
   state_.ext.clear();
@@ -396,6 +418,7 @@ StepResult Cpu::execute_class0(std::uint32_t pc, std::uint16_t op) {
       if (reg != 0) {
         return undefined(pc, op, "invalid slp encoding");
       }
+      state_.halt_mode = HaltMode::Sleep;
       state_.halted = true;
       state_.cycles += 1;
       return {true, pc, op, {}};
@@ -404,6 +427,7 @@ StepResult Cpu::execute_class0(std::uint32_t pc, std::uint16_t op) {
       if (reg != 0) {
         return undefined(pc, op, "invalid halt encoding");
       }
+      state_.halt_mode = HaltMode::Halt;
       state_.halted = true;
       state_.cycles += 1;
       return {true, pc, op, {}};
@@ -558,6 +582,12 @@ StepResult Cpu::execute_class0(std::uint32_t pc, std::uint16_t op) {
       std::uint32_t lhs_address = state_.r[lhs_reg];
       std::uint32_t rhs_address = state_.r[rhs_reg];
       std::uint64_t accumulator = (static_cast<std::uint64_t>(state_.ahr) << 32) | state_.alr;
+
+      if (state_.r[count_reg] != 0 &&
+          (!data_address_aligned(lhs_address, 4) ||
+           !data_address_aligned(rhs_address, halfword_rhs ? 2u : 4u))) {
+        return address_error(pc, op);
+      }
 
       for (std::uint32_t i = 0; i < state_.r[count_reg]; ++i) {
         const auto lhs = std::bit_cast<std::int32_t>(bus_.read32(lhs_address));
@@ -830,6 +860,9 @@ StepResult Cpu::execute_class1(std::uint32_t pc, std::uint16_t op) {
 
   const auto load = [&](unsigned size, bool signed_load, bool postincrement) {
     const std::uint32_t address = memory_address(rs);
+    if (!data_address_aligned(address, size)) {
+      return false;
+    }
     std::uint32_t value = 0;
     switch (size) {
     case 1:
@@ -854,10 +887,14 @@ StepResult Cpu::execute_class1(std::uint32_t pc, std::uint16_t op) {
     if (postincrement) {
       state_.r[rs] += size;
     }
+    return true;
   };
 
   const auto store = [&](unsigned size, bool postincrement) {
     const std::uint32_t address = memory_address(rs);
+    if (!data_address_aligned(address, size)) {
+      return false;
+    }
     const std::uint32_t value = prefixed_result(state_.r[rd]);
     switch (size) {
     case 1:
@@ -873,17 +910,22 @@ StepResult Cpu::execute_class1(std::uint32_t pc, std::uint16_t op) {
     if (postincrement) {
       state_.r[rs] += size;
     }
+    return true;
   };
 
   switch (subop) {
   case 0b00000:
-    load(1, true, false);
+    if (!load(1, true, false)) {
+      return address_error(pc, op);
+    }
     break;
   case 0b00001:
     if (state_.ext.pending) {
       return undefined(pc, op, "EXT is not valid for post-increment load");
     }
-    load(1, true, true);
+    if (!load(1, true, true)) {
+      return address_error(pc, op);
+    }
     break;
   case 0b00010: {
     const std::uint32_t a = has_ext ? state_.r[rs] : prefixed_lhs();
@@ -902,13 +944,17 @@ StepResult Cpu::execute_class1(std::uint32_t pc, std::uint16_t op) {
     state_.psr.set_nz(state_.r[rd]);
     break;
   case 0b00100:
-    load(1, false, false);
+    if (!load(1, false, false)) {
+      return address_error(pc, op);
+    }
     break;
   case 0b00101:
     if (state_.ext.pending) {
       return undefined(pc, op, "EXT is not valid for post-increment load");
     }
-    load(1, false, true);
+    if (!load(1, false, true)) {
+      return address_error(pc, op);
+    }
     break;
   case 0b00110: {
     const std::uint32_t a = has_ext ? state_.r[rs] : prefixed_lhs();
@@ -927,13 +973,17 @@ StepResult Cpu::execute_class1(std::uint32_t pc, std::uint16_t op) {
     state_.psr.set_nz(state_.r[rd]);
     break;
   case 0b01000:
-    load(2, true, false);
+    if (!load(2, true, false)) {
+      return address_error(pc, op);
+    }
     break;
   case 0b01001:
     if (state_.ext.pending) {
       return undefined(pc, op, "EXT is not valid for post-increment load");
     }
-    load(2, true, true);
+    if (!load(2, true, true)) {
+      return address_error(pc, op);
+    }
     break;
   case 0b01010: {
     if (has_ext) {
@@ -963,13 +1013,17 @@ StepResult Cpu::execute_class1(std::uint32_t pc, std::uint16_t op) {
     state_.psr.set_nz(state_.r[rd]);
     break;
   case 0b01100:
-    load(2, false, false);
+    if (!load(2, false, false)) {
+      return address_error(pc, op);
+    }
     break;
   case 0b01101:
     if (state_.ext.pending) {
       return undefined(pc, op, "EXT is not valid for post-increment load");
     }
-    load(2, false, true);
+    if (!load(2, false, true)) {
+      return address_error(pc, op);
+    }
     break;
   case 0b01110:
     if (has_ext) {
@@ -986,13 +1040,17 @@ StepResult Cpu::execute_class1(std::uint32_t pc, std::uint16_t op) {
     state_.psr.set_nz(state_.r[rd]);
     break;
   case 0b10000:
-    load(4, false, false);
+    if (!load(4, false, false)) {
+      return address_error(pc, op);
+    }
     break;
   case 0b10001:
     if (state_.ext.pending) {
       return undefined(pc, op, "EXT is not valid for post-increment load");
     }
-    load(4, false, true);
+    if (!load(4, false, true)) {
+      return address_error(pc, op);
+    }
     break;
   case 0b10010:
     state_.r[rd] = prefixed_result((has_ext ? state_.r[rs] : prefixed_lhs()) &
@@ -1000,13 +1058,17 @@ StepResult Cpu::execute_class1(std::uint32_t pc, std::uint16_t op) {
     state_.psr.set_nz(state_.r[rd]);
     break;
   case 0b10100:
-    store(1, false);
+    if (!store(1, false)) {
+      return address_error(pc, op);
+    }
     break;
   case 0b10101:
     if (state_.ext.pending) {
       return undefined(pc, op, "EXT is not valid for post-increment store");
     }
-    store(1, true);
+    if (!store(1, true)) {
+      return address_error(pc, op);
+    }
     break;
   case 0b10110:
     state_.r[rd] = prefixed_result((has_ext ? state_.r[rs] : prefixed_lhs()) |
@@ -1021,13 +1083,17 @@ StepResult Cpu::execute_class1(std::uint32_t pc, std::uint16_t op) {
     state_.psr.set_nz(state_.r[rd]);
     break;
   case 0b11000:
-    store(2, false);
+    if (!store(2, false)) {
+      return address_error(pc, op);
+    }
     break;
   case 0b11001:
     if (state_.ext.pending) {
       return undefined(pc, op, "EXT is not valid for post-increment store");
     }
-    store(2, true);
+    if (!store(2, true)) {
+      return address_error(pc, op);
+    }
     break;
   case 0b11010:
     state_.r[rd] = prefixed_result((has_ext ? state_.r[rs] : prefixed_lhs()) ^
@@ -1035,13 +1101,17 @@ StepResult Cpu::execute_class1(std::uint32_t pc, std::uint16_t op) {
     state_.psr.set_nz(state_.r[rd]);
     break;
   case 0b11100:
-    store(4, false);
+    if (!store(4, false)) {
+      return address_error(pc, op);
+    }
     break;
   case 0b11101:
     if (state_.ext.pending) {
       return undefined(pc, op, "EXT is not valid for post-increment store");
     }
-    store(4, true);
+    if (!store(4, true)) {
+      return address_error(pc, op);
+    }
     break;
   case 0b11110:
     if (has_ext) {
@@ -1604,6 +1674,11 @@ StepResult Cpu::execute_class5(std::uint32_t pc, std::uint16_t op) {
       std::uint32_t rhs_address = state_.r[rhs_reg];
       std::uint64_t accumulator = (static_cast<std::uint64_t>(state_.ahr) << 32) | state_.alr;
 
+      if (state_.r[count_reg] != 0 &&
+          (!data_address_aligned(lhs_address, 2) || !data_address_aligned(rhs_address, 2))) {
+        return address_error(pc, op);
+      }
+
       for (std::uint32_t i = 0; i < state_.r[count_reg]; ++i) {
         const auto lhs = std::bit_cast<std::int16_t>(bus_.read16(lhs_address));
         const auto rhs = std::bit_cast<std::int16_t>(bus_.read16(rhs_address));
@@ -1738,19 +1813,31 @@ StepResult Cpu::execute_class7(std::uint32_t pc, std::uint16_t op) {
     break;
   }
   case 0b010: {
-    const auto value = static_cast<std::uint32_t>(sign_extend(bus_.read16(dp_relative_address(op, 2)), 16));
+    const auto address = dp_relative_address(op, 2);
+    if (!data_address_aligned(address, 2)) {
+      return address_error(pc, op);
+    }
+    const auto value = static_cast<std::uint32_t>(sign_extend(bus_.read16(address), 16));
     state_.r[rd] = value;
     set_load_nz(value);
     break;
   }
   case 0b011: {
-    const auto value = static_cast<std::uint32_t>(bus_.read16(dp_relative_address(op, 2)));
+    const auto address = dp_relative_address(op, 2);
+    if (!data_address_aligned(address, 2)) {
+      return address_error(pc, op);
+    }
+    const auto value = static_cast<std::uint32_t>(bus_.read16(address));
     state_.r[rd] = value;
     set_load_nz(value);
     break;
   }
   case 0b100: {
-    const auto value = bus_.read32(dp_relative_address(op, 4));
+    const auto address = dp_relative_address(op, 4);
+    if (!data_address_aligned(address, 4)) {
+      return address_error(pc, op);
+    }
+    const auto value = bus_.read32(address);
     state_.r[rd] = value;
     set_load_nz(value);
     break;
@@ -1759,11 +1846,23 @@ StepResult Cpu::execute_class7(std::uint32_t pc, std::uint16_t op) {
     bus_.write8(dp_relative_address(op, 1), static_cast<std::uint8_t>(state_.r[rd]));
     break;
   case 0b110:
-    bus_.write16(dp_relative_address(op, 2), static_cast<std::uint16_t>(state_.r[rd]));
+  {
+    const auto address = dp_relative_address(op, 2);
+    if (!data_address_aligned(address, 2)) {
+      return address_error(pc, op);
+    }
+    bus_.write16(address, static_cast<std::uint16_t>(state_.r[rd]));
     break;
+  }
   case 0b111:
-    bus_.write32(dp_relative_address(op, 4), state_.r[rd]);
+  {
+    const auto address = dp_relative_address(op, 4);
+    if (!data_address_aligned(address, 4)) {
+      return address_error(pc, op);
+    }
+    bus_.write32(address, state_.r[rd]);
     break;
+  }
   default:
     return undefined(pc, op, "class 7 opcode is not implemented yet");
   }
@@ -1807,7 +1906,7 @@ std::uint32_t Cpu::read_special(std::uint8_t reg) const {
   case 7:
     return state_.sor;
   case 8:
-    return state_.ttbr;
+    return bus_.ttbr();
   case 9:
     return state_.dp;
   case 10:
@@ -1853,6 +1952,7 @@ void Cpu::write_special(std::uint8_t reg, std::uint32_t value) {
     break;
   case 8:
     state_.ttbr = mask_ttbr(value);
+    bus_.set_ttbr(state_.ttbr);
     break;
   case 9:
     state_.dp = value;
