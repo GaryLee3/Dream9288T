@@ -852,9 +852,14 @@ bool try_skip_memory_countdown_loop(c33::Cpu &cpu, c33::Bus &bus,
       bus.fetch16(pc + 8u) != 0xc000u || bus.fetch16(pc + 10u) != 0xd9dcu ||
       bus.fetch16(pc + 12u) != 0x3cf4u || bus.fetch16(pc + 14u) != 0xc000u ||
       bus.fetch16(pc + 16u) != 0xd9dcu || bus.fetch16(pc + 18u) != 0x30f4u ||
-      bus.fetch16(pc + 20u) != 0x6804u || bus.fetch16(pc + 22u) != 0x1af5u) {
+      bus.fetch16(pc + 20u) != 0x6804u) {
     return false;
   }
+  const auto branch = bus.fetch16(pc + 22u);
+  if (branch != 0x1af5u && branch != 0x1bf5u) {
+    return false;
+  }
+  const bool delayed_branch = branch == 0x1bf5u;
 
   const auto address = (state.r[15] + 0x000019dcu) & 0x0fffffffu;
   const auto count = bus.read32(address);
@@ -865,12 +870,15 @@ bool try_skip_memory_countdown_loop(c33::Cpu &cpu, c33::Bus &bus,
   skip_result.pc = pc;
   skip_result.address = address;
   skip_result.count = count;
-  skip_result.instructions = static_cast<std::uint64_t>(count) * 12u;
+  skip_result.instructions = static_cast<std::uint64_t>(count) * (delayed_branch ? 13u : 12u);
 
   bus.write32(address, 0);
   state.r[4] = 0;
+  if (delayed_branch) {
+    state.r[1] = 0;
+  }
   state.psr.set_nzvc_sub(0, 0, 0);
-  state.pc = (pc + 24u) & 0x0ffffffeu;
+  state.pc = (pc + (delayed_branch ? 26u : 24u)) & 0x0ffffffeu;
   state.cycles += skip_result.instructions;
   state.ext.clear();
   state.delay.clear();
