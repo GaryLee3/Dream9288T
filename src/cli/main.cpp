@@ -90,6 +90,7 @@ struct Options {
   std::uint32_t max_unknown_accesses = 0;
   std::uint32_t trace_tail = 0;
   std::uint32_t peripheral_quantum = 1;
+  std::uint32_t pc_sample_interval = 0;
   std::uint32_t wake_key1_release_steps = 0;
   std::uint32_t matrix_key_release_steps = 0;
   std::uint32_t pc_outside_after_hit = 0;
@@ -213,6 +214,83 @@ struct ByteFillSkipResult {
   std::uint64_t instructions = 0;
 };
 
+struct HalfwordCopySkipResult {
+  std::uint32_t pc = 0;
+  std::uint32_t source = 0;
+  std::uint32_t destination = 0;
+  std::uint32_t final_index = 0;
+  std::uint32_t limit = 0;
+  std::uint16_t last = 0;
+  std::uint64_t bytes = 0;
+  std::uint64_t instructions = 0;
+};
+
+struct ByteSumSkipResult {
+  std::uint32_t pc = 0;
+  std::uint32_t source = 0;
+  std::uint32_t initial_index = 0;
+  std::uint32_t limit = 0;
+  std::uint32_t final_index = 0;
+  std::uint32_t initial_sum = 0;
+  std::uint32_t final_sum = 0;
+  std::uint8_t last = 0;
+  std::uint64_t bytes = 0;
+  std::uint64_t instructions = 0;
+};
+
+struct BitCountSkipResult {
+  std::uint32_t pc = 0;
+  std::uint32_t input = 0;
+  std::uint32_t result = 0;
+  std::uint32_t return_pc = 0;
+  std::uint64_t instructions = 0;
+};
+
+struct ReadyPollFunctionSkipResult {
+  std::uint32_t pc = 0;
+  std::uint32_t address = 0;
+  std::uint32_t mask = 0;
+  std::uint32_t initial_count = 0;
+  std::uint32_t final_count = 0;
+  std::uint32_t return_pc = 0;
+  std::uint64_t instructions = 0;
+};
+
+struct EccBlockCheckSkipResult {
+  std::uint32_t pc = 0;
+  std::uint32_t page = 0;
+  std::uint32_t data = 0;
+  std::uint32_t blocks = 0;
+  std::uint32_t return_pc = 0;
+  std::uint64_t bytes = 0;
+  std::uint64_t instructions = 0;
+};
+
+struct TableLookupSkipResult {
+  std::uint32_t pc = 0;
+  std::uint32_t table = 0;
+  std::uint32_t key = 0;
+  std::uint32_t index = 0;
+  std::uint32_t value = 0;
+  std::uint32_t next_pc = 0;
+  std::uint64_t probes = 0;
+  std::uint64_t instructions = 0;
+  bool found = false;
+};
+
+struct WaitSkipStats {
+  std::uint64_t count = 0;
+  std::uint64_t bytes = 0;
+  std::uint64_t instructions = 0;
+  std::uint32_t last_source = 0;
+  std::uint32_t last_destination = 0;
+};
+
+struct PcSampleStats {
+  std::uint64_t samples = 0;
+  std::uint16_t last_opcode = 0;
+};
+
 void usage() {
   std::cerr << "usage: c33emu [--steps N] [--trace] [--trace-tail N] [--coverage] [--state-json]\n"
                "              [--dump-mem ADDR:LEN]\n"
@@ -233,6 +311,7 @@ void usage() {
                "              [--run-peripherals] [--peripheral-quantum CYCLES] [--wake-key1-on-halt]\n"
                "              [--wake-key1-release-steps STEPS] [--wake-key1-repeat]\n"
                "              [--fast-forward-delay-loops] [--skip-wait-loops] [--compress-wait-skip-steps]\n"
+               "              [--pc-sample-interval STEPS]\n"
                "              [--matrix-key ROW:COL] [--matrix-key-code CODE] [--matrix-key-release-steps STEPS]\n"
                "              [--hook-printf ADDR] [--debug-output FILE]\n"
                "              [--load-nand-raw-boot ADDR FILE PAGE] [--nand-dump FILE] [rom.bin]\n";
@@ -345,6 +424,10 @@ bool parse_args(int argc, char **argv, Options &options) {
       options.skip_wait_loops = true;
     } else if (arg == "--compress-wait-skip-steps") {
       options.compress_wait_skip_steps = true;
+    } else if (arg == "--pc-sample-interval") {
+      if (++i >= argc || !parse_u32(argv[i], options.pc_sample_interval) || options.pc_sample_interval == 0) {
+        return false;
+      }
     } else if (arg == "--wake-key1-release-steps") {
       if (++i >= argc || !parse_u32(argv[i], options.wake_key1_release_steps)) {
         return false;
@@ -741,12 +824,25 @@ bool should_stop_on_pc(std::uint32_t pc, const std::vector<std::uint32_t> &stop_
 void format_hex32(std::ostream &out, std::uint32_t value);
 
 bool has_pending_external_interrupt(const c33::CpuState &state) {
-  for (bool pending : state.external_interrupt.pending) {
-    if (pending) {
+  if (state.ext.pending || state.delay.pending || state.repeat.active || !state.psr.ie()) {
+    return false;
+  }
+  for (std::size_t index = 0; index < state.external_interrupt.pending.size(); ++index) {
+    if (!state.external_interrupt.pending[index]) {
+      continue;
+    }
+    const auto level = static_cast<std::uint8_t>(state.external_interrupt.level[index] & 0x0fu);
+    if (level > state.psr.il()) {
       return true;
     }
   }
   return false;
+}
+
+std::uint32_t pop_return_address(c33::CpuState &state, c33::Bus &bus) {
+  const auto return_pc = bus.read32(state.sp) & 0x0ffffffeu;
+  state.sp += 4;
+  return return_pc;
 }
 
 bool try_fast_forward_delay_loop(c33::Cpu &cpu, c33::Bus &bus, std::uint64_t max_iterations,
@@ -1207,6 +1303,422 @@ bool try_skip_byte_fill_loop(c33::Cpu &cpu, c33::Bus &bus, ByteFillSkipResult &s
   return true;
 }
 
+bool try_skip_halfword_table_copy_loop(c33::Cpu &cpu, c33::Bus &bus,
+                                       HalfwordCopySkipResult &skip_result) {
+  auto &state = cpu.state();
+  skip_result = {};
+  if (state.halted || state.faulted || state.ext.pending || state.delay.pending || state.repeat.active ||
+      has_pending_external_interrupt(state)) {
+    return false;
+  }
+
+  const auto pc = state.pc;
+  static constexpr std::array<std::uint16_t, 11> kPattern{
+      0x8c15u, // sll %r5,1
+      0x2e56u, // ld.w %r6,%r5
+      0x2216u, // add %r6,%r1
+      0x3094u, // ld.w %r4,[%r9]
+      0x2245u, // add %r5,%r4
+      0x2c54u, // ld.uh %r4,[%r5]
+      0x3864u, // ld.h [%r6],%r4
+      0x6017u, // add %r7,1
+      0x2aa7u, // cmp %r7,%r10
+      0x0ff7u, // jrle.d back to loop
+      0x2e75u, // ld.w %r5,%r7 (delay slot)
+  };
+  for (std::size_t i = 0; i < kPattern.size(); ++i) {
+    if (bus.fetch16(pc + static_cast<std::uint32_t>(i * 2u)) != kPattern[i]) {
+      return false;
+    }
+  }
+
+  const auto index = state.r[7];
+  const auto limit = state.r[10];
+  if (state.r[5] != index || index > limit) {
+    return false;
+  }
+
+  const auto iterations = static_cast<std::uint64_t>(limit) - index + 1u;
+  const auto bytes = iterations * 2u;
+  if (bytes == 0 || bytes > 16u * 1024u * 1024u) {
+    return false;
+  }
+
+  const auto source_base = bus.read32(state.r[9]) & 0x0fffffffu;
+  const auto destination_base = state.r[1] & 0x0fffffffu;
+  skip_result.pc = pc;
+  skip_result.source = (source_base + index * 2u) & 0x0fffffffu;
+  skip_result.destination = (destination_base + index * 2u) & 0x0fffffffu;
+  skip_result.limit = limit;
+  skip_result.bytes = bytes;
+  skip_result.instructions = iterations * kPattern.size();
+
+  std::uint16_t last = 0;
+  for (std::uint64_t offset = 0; offset < iterations; ++offset) {
+    const auto current_index = index + static_cast<std::uint32_t>(offset);
+    const auto source = (source_base + current_index * 2u) & 0x0fffffffu;
+    const auto destination = (destination_base + current_index * 2u) & 0x0fffffffu;
+    last = bus.read16(source);
+    bus.write16(destination, last);
+  }
+
+  const auto final_index = limit + 1u;
+  const auto last_index = limit;
+  skip_result.final_index = final_index;
+  skip_result.last = last;
+  state.r[4] = last;
+  state.r[5] = final_index;
+  state.r[6] = (destination_base + last_index * 2u) & 0x0fffffffu;
+  state.r[7] = final_index;
+  state.psr.set_nzvc_sub(final_index, limit, static_cast<std::uint64_t>(final_index) - limit);
+  state.psr.set_nz(final_index);
+  state.pc = (pc + static_cast<std::uint32_t>(kPattern.size() * 2u)) & 0x0ffffffeu;
+  state.cycles += skip_result.instructions;
+  state.ext.clear();
+  state.delay.clear();
+  return true;
+}
+
+bool try_skip_eight_slot_table_lookup_loop(c33::Cpu &cpu, c33::Bus &bus,
+                                           TableLookupSkipResult &skip_result) {
+  auto &state = cpu.state();
+  skip_result = {};
+  if (state.halted || state.faulted || state.ext.pending || state.delay.pending || state.repeat.active ||
+      has_pending_external_interrupt(state)) {
+    return false;
+  }
+
+  const auto pc = state.pc;
+  static constexpr std::array<std::uint16_t, 14> kPattern{
+      0x8c24u, // sll %r4,2
+      0x2254u, // add %r4,%r5
+      0x2e46u, // ld.w %r6,%r4
+      0x8c26u, // sll %r6,2
+      0x2e64u, // ld.w %r4,%r6
+      0x2274u, // add %r4,%r7
+      0x3044u, // ld.w %r4,[%r4]
+      0x2a14u, // cmp %r4,%r1
+      0xc000u, // ext 0
+      0x198au, // xjreq.d found
+      0x6015u, // add %r5,1 (delay slot)
+      0x6875u, // cmp %r5,7
+      0x17f4u, // jrule.d loop
+      0x2e54u, // ld.w %r4,%r5 (delay slot)
+  };
+  for (std::size_t i = 0; i < kPattern.size(); ++i) {
+    if (bus.fetch16(pc + static_cast<std::uint32_t>(i * 2u)) != kPattern[i]) {
+      return false;
+    }
+  }
+
+  const auto start_index = state.r[5];
+  if (start_index > 7u) {
+    return false;
+  }
+
+  static constexpr std::uint32_t kFoundPcDelta = 0x126u;
+  const auto key = state.r[1];
+  const auto table = state.r[7] & 0x0fffffffu;
+  std::uint32_t selected_index = start_index;
+  std::uint32_t selected_value = 0;
+  bool found = false;
+  std::uint64_t probes = 0;
+  for (std::uint32_t index = start_index; index <= 7u; ++index) {
+    ++probes;
+    const auto entry_offset = index * 20u;
+    const auto value = bus.read32((table + entry_offset) & 0x0fffffffu);
+    selected_index = index;
+    selected_value = value;
+    if (value == key) {
+      found = true;
+      break;
+    }
+  }
+
+  skip_result.pc = pc;
+  skip_result.table = table;
+  skip_result.key = key;
+  skip_result.index = selected_index;
+  skip_result.value = selected_value;
+  skip_result.found = found;
+  skip_result.probes = probes;
+  skip_result.instructions = probes * kPattern.size();
+
+  const auto scaled_index = selected_index * 20u;
+  state.r[4] = found ? selected_value : 8u;
+  state.r[5] = found ? (selected_index + 1u) : 8u;
+  state.r[6] = scaled_index;
+  if (found) {
+    state.psr.set_nzvc_add(selected_index, 1, static_cast<std::uint64_t>(selected_index) + 1u);
+    state.pc = (pc + kFoundPcDelta) & 0x0ffffffeu;
+  } else {
+    state.psr.set_nzvc_sub(8, 7, 1);
+    state.psr.set_nz(state.r[4]);
+    state.pc = (pc + static_cast<std::uint32_t>(kPattern.size() * 2u)) & 0x0ffffffeu;
+  }
+  skip_result.next_pc = state.pc;
+  state.cycles += skip_result.instructions;
+  state.ext.clear();
+  state.delay.clear();
+  return true;
+}
+
+bool try_skip_counted_byte_copy_function(c33::Cpu &cpu, c33::Bus &bus,
+                                         ByteCopySkipResult &skip_result) {
+  auto &state = cpu.state();
+  skip_result = {};
+  if (state.halted || state.faulted || state.ext.pending || state.delay.pending || state.repeat.active ||
+      has_pending_external_interrupt(state)) {
+    return false;
+  }
+
+  const auto pc = state.pc;
+  static constexpr std::array<std::uint16_t, 7> kPattern{
+      0x6808u, // cmp %r8,0
+      0x1805u, // jreq to ret
+      0x257au, // ld.ub %r10,[%r7]+
+      0x356au, // ld.b [%r6]+,%r10
+      0x6418u, // sub %r8,1
+      0x1efbu, // jp back to cmp
+      0x0640u, // ret
+  };
+  for (std::size_t i = 0; i < kPattern.size(); ++i) {
+    if (bus.fetch16(pc + static_cast<std::uint32_t>(i * 2u)) != kPattern[i]) {
+      return false;
+    }
+  }
+
+  const auto bytes = state.r[8];
+  if (bytes > 16u * 1024u * 1024u) {
+    return false;
+  }
+
+  auto source = state.r[7] & 0x0fffffffu;
+  auto destination = state.r[6] & 0x0fffffffu;
+  skip_result.pc = pc;
+  skip_result.source = source;
+  skip_result.destination = destination;
+  skip_result.bytes = bytes;
+  skip_result.instructions = static_cast<std::uint64_t>(bytes) * 6u + 3u;
+
+  std::uint8_t last = static_cast<std::uint8_t>(state.r[10] & 0xffu);
+  for (std::uint32_t i = 0; i < bytes; ++i) {
+    last = bus.read8(source);
+    bus.write8(destination, last);
+    source = (source + 1u) & 0x0fffffffu;
+    destination = (destination + 1u) & 0x0fffffffu;
+  }
+
+  skip_result.final_source = source;
+  skip_result.final_destination = destination;
+  state.r[6] = destination;
+  state.r[7] = source;
+  state.r[8] = 0;
+  if (bytes != 0) {
+    state.r[10] = last;
+  }
+  state.psr.set_nzvc_sub(0, 0, 0);
+  state.pc = pop_return_address(state, bus);
+  state.cycles += skip_result.instructions;
+  state.ext.clear();
+  state.delay.clear();
+  return true;
+}
+
+bool try_skip_byte_zero_bit_count_function(c33::Cpu &cpu, c33::Bus &bus,
+                                           BitCountSkipResult &skip_result) {
+  auto &state = cpu.state();
+  skip_result = {};
+  if (state.halted || state.faulted || state.ext.pending || state.delay.pending || state.repeat.active ||
+      has_pending_external_interrupt(state)) {
+    return false;
+  }
+
+  const auto pc = state.pc;
+  static constexpr std::array<std::uint16_t, 15> kPattern{
+      0xa566u, // ld.ub %r6,%r6
+      0x6c07u, // ld.w %r7,0
+      0x6c15u, // ld.w %r5,1
+      0x2e64u, // ld.w %r4,%r6
+      0x3254u, // and %r4,%r5
+      0x1b03u, // jrne.d over the zero-bit increment
+      0x2e54u, // ld.w %r4,%r5
+      0x6017u, // add %r7,1
+      0x8c14u, // sll %r4,1
+      0xa545u, // ld.ub %r5,%r4
+      0x6805u, // cmp %r5,0
+      0x1bf9u, // jrne.d back to bit test
+      0x2e64u, // ld.w %r4,%r6
+      0x2e74u, // ld.w %r4,%r7
+      0x0640u, // ret
+  };
+  for (std::size_t i = 0; i < kPattern.size(); ++i) {
+    if (bus.fetch16(pc + static_cast<std::uint32_t>(i * 2u)) != kPattern[i]) {
+      return false;
+    }
+  }
+
+  const auto input = state.r[6] & 0xffu;
+  std::uint32_t zero_bits = 0;
+  for (std::uint32_t bit = 0; bit < 8u; ++bit) {
+    if ((input & (1u << bit)) == 0) {
+      ++zero_bits;
+    }
+  }
+
+  skip_result.pc = pc;
+  skip_result.input = input;
+  skip_result.result = zero_bits;
+  skip_result.instructions = 70u + zero_bits;
+  state.r[4] = zero_bits;
+  state.r[5] = 0;
+  state.r[6] = input;
+  state.r[7] = zero_bits;
+  state.psr.set_c(false);
+  state.psr.set_v(false);
+  state.psr.set_nz(zero_bits);
+  skip_result.return_pc = pop_return_address(state, bus);
+  state.pc = skip_result.return_pc;
+  state.cycles += skip_result.instructions;
+  state.ext.clear();
+  state.delay.clear();
+  return true;
+}
+
+bool try_skip_nand_ready_poll_function(c33::Cpu &cpu, c33::Bus &bus,
+                                       ReadyPollFunctionSkipResult &skip_result) {
+  auto &state = cpu.state();
+  skip_result = {};
+  if (state.halted || state.faulted || state.ext.pending || state.delay.pending || state.repeat.active ||
+      has_pending_external_interrupt(state)) {
+    return false;
+  }
+
+  const auto pc = state.pc;
+  static constexpr std::array<std::uint16_t, 18> kPattern{
+      0xc000u, 0xd00bu, 0x6d97u, // xld.w %r7,0x402d9
+      0xc001u, 0x6c05u,          // xld.w %r5,0x40
+      0x6416u,                   // sub %r6,1
+      0x6806u,                   // cmp %r6,0
+      0x1806u,                   // jreq timeout tail
+      0x2474u,                   // ld.ub %r4,[%r7]
+      0x3254u,                   // and %r4,%r5
+      0x19fcu,                   // jreq.d keep polling
+      0x6416u,                   // sub %r6,1 (delay slot)
+      0x6016u,                   // add %r6,1
+      0x6806u,                   // cmp %r6,0
+      0x1b03u,                   // jrne.d success
+      0x6c04u,                   // ld.w %r4,0 (delay slot)
+      0x6ff4u,                   // xld.w %r4,-1
+      0x0640u,                   // ret
+  };
+  for (std::size_t i = 0; i < kPattern.size(); ++i) {
+    if (bus.fetch16(pc + static_cast<std::uint32_t>(i * 2u)) != kPattern[i]) {
+      return false;
+    }
+  }
+
+  const auto initial_count = state.r[6];
+  if (initial_count <= 1u || initial_count > 0x01000000u) {
+    return false;
+  }
+
+  static constexpr std::uint32_t kReadyAddress = 0x000402d9u;
+  static constexpr std::uint32_t kReadyMask = 0x40u;
+  skip_result.pc = pc;
+  skip_result.address = kReadyAddress;
+  skip_result.mask = kReadyMask;
+  skip_result.initial_count = initial_count;
+  skip_result.final_count = initial_count - 1u;
+  skip_result.instructions = 18u;
+
+  state.r[4] = 0;
+  state.r[5] = kReadyMask;
+  state.r[6] = skip_result.final_count;
+  state.r[7] = kReadyAddress;
+  state.psr.set_c(false);
+  state.psr.set_v(false);
+  state.psr.set_nz(0);
+  skip_result.return_pc = pop_return_address(state, bus);
+  state.pc = skip_result.return_pc;
+  state.cycles += skip_result.instructions;
+  state.ext.clear();
+  state.delay.clear();
+  return true;
+}
+
+bool try_skip_ecc_block_check_function(c33::Cpu &cpu, c33::Bus &bus,
+                                       EccBlockCheckSkipResult &skip_result) {
+  auto &state = cpu.state();
+  skip_result = {};
+  if (state.halted || state.faulted || state.ext.pending || state.delay.pending || state.repeat.active ||
+      has_pending_external_interrupt(state)) {
+    return false;
+  }
+
+  const auto pc = state.pc;
+  static constexpr std::array<std::uint16_t, 27> kPattern{
+      0x0203u, // pushn %r3
+      0x2e72u, // ld.w %r2,%r7
+      0x2e80u, // ld.w %r0,%r8
+      0x6800u, // cmp %r0,0
+      0x1b04u, // jrne.d into loop
+      0x2e91u, // ld.w %r1,%r9
+      0x1f13u, // jp.d to return when count is zero
+      0x2e04u, // ld.w %r4,%r0
+      0x6800u, // cmp %r0,0
+      0x190fu, // jreq.d to result
+      0x6c03u, // ld.w %r3,0
+      0x2e26u, // ld.w %r6,%r2
+      0xdff8u, // ext
+      0xdfffu, // ext
+      0x1d52u, // call.d 0x026076fc
+      0x2e17u, // ld.w %r7,%r1
+      0x6bf4u, // cmp %r4,-1
+      0x1a02u, // jrne
+      0x2e43u, // ld.w %r3,%r4
+      0xc008u, // ext
+      0x6001u, // xadd %r1,0x200
+      0x6410u, // sub %r0,1
+      0x1bf5u, // jrne.d loop
+      0x6012u, // add %r2,1
+      0x2e34u, // ld.w %r4,%r3
+      0x0243u, // popn %r3
+      0x0640u, // ret
+  };
+  for (std::size_t i = 0; i < kPattern.size(); ++i) {
+    if (bus.fetch16(pc + static_cast<std::uint32_t>(i * 2u)) != kPattern[i]) {
+      return false;
+    }
+  }
+
+  const auto blocks = state.r[8];
+  if (blocks > 0x10000u) {
+    return false;
+  }
+
+  skip_result.pc = pc;
+  skip_result.page = state.r[7];
+  skip_result.data = state.r[9];
+  skip_result.blocks = blocks;
+  skip_result.bytes = static_cast<std::uint64_t>(blocks) * 0x200u;
+  skip_result.instructions = blocks == 0 ? 10u : static_cast<std::uint64_t>(blocks) * 32u + 10u;
+
+  state.r[4] = 0;
+  if (blocks != 0) {
+    state.r[6] = skip_result.page + blocks - 1u;
+    state.r[7] = skip_result.data + (blocks - 1u) * 0x200u;
+  }
+  state.psr.set_nzvc_sub(1, 1, 0);
+  state.psr.set_nz(0);
+  skip_result.return_pc = pop_return_address(state, bus);
+  state.pc = skip_result.return_pc;
+  state.cycles += skip_result.instructions;
+  state.ext.clear();
+  state.delay.clear();
+  return true;
+}
+
 bool try_skip_absolute_byte_copy_loop(c33::Cpu &cpu, c33::Bus &bus, ByteCopySkipResult &skip_result) {
   auto &state = cpu.state();
   skip_result = {};
@@ -1381,6 +1893,73 @@ bool try_skip_fixed_source_byte_copy_loop(c33::Cpu &cpu, c33::Bus &bus,
   state.r[5] = 0;
   state.psr.set_nzvc_sub(1, 1, 0);
   state.pc = (pc + 8u) & 0x0ffffffeu;
+  state.cycles += skip_result.instructions;
+  state.ext.clear();
+  state.delay.clear();
+  return true;
+}
+
+bool try_skip_byte_sum_loop(c33::Cpu &cpu, c33::Bus &bus, ByteSumSkipResult &skip_result) {
+  auto &state = cpu.state();
+  skip_result = {};
+  if (state.halted || state.faulted || state.ext.pending || state.delay.pending || state.repeat.active ||
+      has_pending_external_interrupt(state)) {
+    return false;
+  }
+
+  const auto pc = state.pc;
+  static constexpr std::array<std::uint16_t, 7> kPattern{
+      0x2e04u, // ld.w %r4,%r0
+      0x2254u, // add %r4,%r5
+      0x2444u, // ld.ub %r4,[%r4]
+      0x6015u, // add %r5,1
+      0x2a65u, // cmp %r5,%r6
+      0x17fbu, // jrule.d back to loop start
+      0x2241u, // add %r1,%r4 (delay slot)
+  };
+  for (std::size_t i = 0; i < kPattern.size(); ++i) {
+    if (bus.fetch16(pc + static_cast<std::uint32_t>(i * 2u)) != kPattern[i]) {
+      return false;
+    }
+  }
+
+  const auto source = state.r[0] & 0x0fffffffu;
+  const auto initial_index = state.r[5];
+  const auto limit = state.r[6];
+  if (initial_index > limit) {
+    return false;
+  }
+
+  const auto bytes = static_cast<std::uint64_t>(limit) - initial_index + 1u;
+  if (bytes == 0 || bytes > 16u * 1024u * 1024u) {
+    return false;
+  }
+
+  auto sum = state.r[1];
+  std::uint8_t last = 0;
+  for (std::uint64_t i = 0; i < bytes; ++i) {
+    const auto address = (source + static_cast<std::uint32_t>(initial_index + i)) & 0x0fffffffu;
+    last = bus.read8(address);
+    sum += last;
+  }
+
+  const auto before_last_add = sum - last;
+  skip_result.pc = pc;
+  skip_result.source = source;
+  skip_result.initial_index = initial_index;
+  skip_result.limit = limit;
+  skip_result.final_index = limit + 1u;
+  skip_result.initial_sum = state.r[1];
+  skip_result.final_sum = sum;
+  skip_result.last = last;
+  skip_result.bytes = bytes;
+  skip_result.instructions = bytes * kPattern.size();
+
+  state.r[1] = sum;
+  state.r[4] = last;
+  state.r[5] = skip_result.final_index;
+  state.psr.set_nzvc_add(before_last_add, last, static_cast<std::uint64_t>(before_last_add) + last);
+  state.pc = (pc + static_cast<std::uint32_t>(kPattern.size() * 2u)) & 0x0ffffffeu;
   state.cycles += skip_result.instructions;
   state.ext.clear();
   state.delay.clear();
@@ -1581,6 +2160,125 @@ void log_byte_fill_skip(std::ostream &debug_output, std::uint64_t executed_steps
   debug_output.flush();
 }
 
+void log_halfword_copy_skip(std::ostream &debug_output, std::uint64_t executed_steps,
+                            const c33::CpuState &state, const HalfwordCopySkipResult &skip) {
+  debug_output << "[wait-skip kind=halfword-table-copy step=" << std::dec << executed_steps
+               << " cycles=" << state.cycles << " pc=";
+  format_hex32(debug_output, skip.pc);
+  debug_output << " source=";
+  format_hex32(debug_output, skip.source);
+  debug_output << " destination=";
+  format_hex32(debug_output, skip.destination);
+  debug_output << " final_index=";
+  format_hex32(debug_output, skip.final_index);
+  debug_output << " limit=";
+  format_hex32(debug_output, skip.limit);
+  debug_output << " last=0x" << std::hex << std::setw(4) << std::setfill('0') << skip.last
+               << std::setfill(' ');
+  debug_output << " bytes=" << std::dec << skip.bytes << " next_pc=";
+  format_hex32(debug_output, state.pc);
+  debug_output << "]\n";
+  debug_output.flush();
+}
+
+void log_byte_sum_skip(std::ostream &debug_output, std::uint64_t executed_steps,
+                       const c33::CpuState &state, const ByteSumSkipResult &skip) {
+  debug_output << "[wait-skip kind=byte-sum step=" << std::dec << executed_steps
+               << " cycles=" << state.cycles << " pc=";
+  format_hex32(debug_output, skip.pc);
+  debug_output << " source=";
+  format_hex32(debug_output, skip.source);
+  debug_output << " initial_index=";
+  format_hex32(debug_output, skip.initial_index);
+  debug_output << " limit=";
+  format_hex32(debug_output, skip.limit);
+  debug_output << " final_index=";
+  format_hex32(debug_output, skip.final_index);
+  debug_output << " initial_sum=";
+  format_hex32(debug_output, skip.initial_sum);
+  debug_output << " final_sum=";
+  format_hex32(debug_output, skip.final_sum);
+  debug_output << " last=0x" << std::hex << std::setw(2) << std::setfill('0')
+               << static_cast<unsigned>(skip.last) << std::setfill(' ');
+  debug_output << " bytes=" << std::dec << skip.bytes << " next_pc=";
+  format_hex32(debug_output, state.pc);
+  debug_output << "]\n";
+  debug_output.flush();
+}
+
+void log_bit_count_skip(std::ostream &debug_output, std::uint64_t executed_steps,
+                        const c33::CpuState &state, const BitCountSkipResult &skip) {
+  debug_output << "[wait-skip kind=bit-zero-count step=" << std::dec << executed_steps
+               << " cycles=" << state.cycles << " pc=";
+  format_hex32(debug_output, skip.pc);
+  debug_output << " input=0x" << std::hex << std::setw(2) << std::setfill('0') << skip.input
+               << std::setfill(' ') << " result=" << std::dec << skip.result
+               << " return_pc=";
+  format_hex32(debug_output, skip.return_pc);
+  debug_output << " next_pc=";
+  format_hex32(debug_output, state.pc);
+  debug_output << "]\n";
+  debug_output.flush();
+}
+
+void log_ready_poll_function_skip(std::ostream &debug_output, std::uint64_t executed_steps,
+                                  const c33::CpuState &state,
+                                  const ReadyPollFunctionSkipResult &skip) {
+  debug_output << "[wait-skip kind=nand-ready-poll step=" << std::dec << executed_steps
+               << " cycles=" << state.cycles << " pc=";
+  format_hex32(debug_output, skip.pc);
+  debug_output << " address=";
+  format_hex32(debug_output, skip.address);
+  debug_output << " mask=0x" << std::hex << std::setw(2) << std::setfill('0') << skip.mask
+               << std::setfill(' ') << " initial_count=";
+  format_hex32(debug_output, skip.initial_count);
+  debug_output << " final_count=";
+  format_hex32(debug_output, skip.final_count);
+  debug_output << " return_pc=";
+  format_hex32(debug_output, skip.return_pc);
+  debug_output << " action=force-ready next_pc=";
+  format_hex32(debug_output, state.pc);
+  debug_output << "]\n";
+  debug_output.flush();
+}
+
+void log_ecc_block_check_skip(std::ostream &debug_output, std::uint64_t executed_steps,
+                              const c33::CpuState &state,
+                              const EccBlockCheckSkipResult &skip) {
+  debug_output << "[wait-skip kind=ecc-block-check step=" << std::dec << executed_steps
+               << " cycles=" << state.cycles << " pc=";
+  format_hex32(debug_output, skip.pc);
+  debug_output << " page=";
+  format_hex32(debug_output, skip.page);
+  debug_output << " data=";
+  format_hex32(debug_output, skip.data);
+  debug_output << " blocks=" << std::dec << skip.blocks << " bytes=" << skip.bytes
+               << " return_pc=";
+  format_hex32(debug_output, skip.return_pc);
+  debug_output << " action=assume-clean next_pc=";
+  format_hex32(debug_output, state.pc);
+  debug_output << "]\n";
+  debug_output.flush();
+}
+
+void log_table_lookup_skip(std::ostream &debug_output, std::uint64_t executed_steps,
+                           const c33::CpuState &state, const TableLookupSkipResult &skip) {
+  debug_output << "[wait-skip kind=table-lookup8 step=" << std::dec << executed_steps
+               << " cycles=" << state.cycles << " pc=";
+  format_hex32(debug_output, skip.pc);
+  debug_output << " table=";
+  format_hex32(debug_output, skip.table);
+  debug_output << " key=";
+  format_hex32(debug_output, skip.key);
+  debug_output << " index=" << std::dec << skip.index << " probes=" << skip.probes
+               << " found=" << (skip.found ? 1 : 0) << " value=";
+  format_hex32(debug_output, skip.value);
+  debug_output << " next_pc=";
+  format_hex32(debug_output, state.pc);
+  debug_output << "]\n";
+  debug_output.flush();
+}
+
 void log_sleep_wait_skip(std::ostream &debug_output, std::uint64_t executed_steps,
                          const c33::CpuState &state, std::uint32_t wake_reason) {
   debug_output << "[wait-skip kind=sleep step=" << std::dec << executed_steps << " cycles=" << state.cycles
@@ -1615,6 +2313,75 @@ bool should_log_wait_skip(std::map<std::uint64_t, std::uint64_t> &counts, std::u
   auto &count = counts[key];
   ++count;
   return count == 1 || (count % 1024u) == 0;
+}
+
+void record_wait_skip_stat(std::map<std::pair<std::string, std::uint32_t>, WaitSkipStats> &stats,
+                           const std::string &kind, std::uint32_t pc, std::uint64_t bytes,
+                           std::uint64_t instructions, std::uint32_t source, std::uint32_t destination) {
+  auto &entry = stats[{kind, pc}];
+  entry.count += 1;
+  entry.bytes += bytes;
+  entry.instructions += instructions;
+  entry.last_source = source;
+  entry.last_destination = destination;
+}
+
+void dump_wait_skip_stats(std::ostream &debug_output,
+                          const std::map<std::pair<std::string, std::uint32_t>, WaitSkipStats> &stats) {
+  if (stats.empty()) {
+    return;
+  }
+  debug_output << "[wait-skip-summary begin]\n";
+  for (const auto &[key, value] : stats) {
+    debug_output << "[wait-skip-summary kind=" << key.first << " pc=";
+    format_hex32(debug_output, key.second);
+    debug_output << " count=" << std::dec << value.count << " bytes=" << value.bytes
+                 << " instructions=" << value.instructions << " last_source=";
+    format_hex32(debug_output, value.last_source);
+    debug_output << " last_destination=";
+    format_hex32(debug_output, value.last_destination);
+    debug_output << "]\n";
+  }
+  debug_output << "[wait-skip-summary end]\n";
+  debug_output.flush();
+}
+
+void record_pc_sample(std::map<std::uint32_t, PcSampleStats> &stats, std::uint32_t pc,
+                      std::uint16_t opcode) {
+  auto &entry = stats[pc & 0x0ffffffeu];
+  entry.samples += 1;
+  entry.last_opcode = opcode;
+}
+
+void dump_pc_sample_stats(std::ostream &debug_output, const std::map<std::uint32_t, PcSampleStats> &stats,
+                          std::uint32_t interval) {
+  if (stats.empty()) {
+    return;
+  }
+
+  std::vector<std::pair<std::uint32_t, PcSampleStats>> ordered(stats.begin(), stats.end());
+  std::sort(ordered.begin(), ordered.end(), [](const auto &lhs, const auto &rhs) {
+    if (lhs.second.samples != rhs.second.samples) {
+      return lhs.second.samples > rhs.second.samples;
+    }
+    return lhs.first < rhs.first;
+  });
+
+  const auto limit = std::min<std::size_t>(ordered.size(), 64u);
+  debug_output << "[pc-sample-summary begin interval=" << std::dec << interval
+               << " unique=" << stats.size() << " top=" << limit << "]\n";
+  for (std::size_t index = 0; index < limit; ++index) {
+    const auto &[pc, value] = ordered[index];
+    debug_output << "[pc-sample pc=";
+    format_hex32(debug_output, pc);
+    debug_output << " samples=" << std::dec << value.samples
+                 << " approx_steps=" << (value.samples * static_cast<std::uint64_t>(interval))
+                 << " opcode=0x" << std::hex << std::setw(4) << std::setfill('0') << value.last_opcode
+                 << std::setfill(' ') << " disasm=\""
+                 << c33::disassemble_basic(value.last_opcode) << "\"]\n";
+  }
+  debug_output << "[pc-sample-summary end]\n";
+  debug_output.flush();
 }
 
 std::uint64_t charged_wait_skip_steps(const Options &options, std::uint64_t instructions) {
@@ -2483,6 +3250,9 @@ int main(int argc, char **argv) {
     memory_watch_snapshots.push_back(sample_memory_watch(bus, watch));
   }
   std::map<std::uint64_t, std::uint64_t> wait_skip_log_counts;
+  std::map<std::pair<std::string, std::uint32_t>, WaitSkipStats> wait_skip_stats;
+  std::map<std::uint32_t, PcSampleStats> pc_sample_stats;
+  std::uint64_t next_pc_sample_step = 0;
   while (executed_steps < options.steps && !cpu.state().faulted) {
     if (matrix_keys_active && options.matrix_key_release_steps != 0 &&
         executed_steps >= options.matrix_key_release_steps) {
@@ -2585,6 +3355,8 @@ int main(int argc, char **argv) {
           record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
         }
         executed_steps += charged_wait_skip_steps(options, copy_skip.instructions);
+        record_wait_skip_stat(wait_skip_stats, "word-copy", copy_skip.pc, copy_skip.bytes,
+                              copy_skip.instructions, copy_skip.source, copy_skip.destination);
         if (should_log_wait_skip(wait_skip_log_counts, 6u, copy_skip.pc)) {
           log_word_copy_skip(*debug_output, executed_steps, cpu.state(), copy_skip);
         }
@@ -2605,6 +3377,8 @@ int main(int argc, char **argv) {
           record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
         }
         executed_steps += charged_wait_skip_steps(options, byte_fill_skip.instructions);
+        record_wait_skip_stat(wait_skip_stats, "byte-fill", byte_fill_skip.pc, byte_fill_skip.bytes,
+                              byte_fill_skip.instructions, 0, byte_fill_skip.destination);
         if (should_log_wait_skip(wait_skip_log_counts, 12u, byte_fill_skip.pc)) {
           log_byte_fill_skip(*debug_output, executed_steps, cpu.state(), byte_fill_skip);
         }
@@ -2619,12 +3393,146 @@ int main(int argc, char **argv) {
         }
         continue;
       }
+      HalfwordCopySkipResult halfword_copy_skip;
+      if (try_skip_halfword_table_copy_loop(cpu, bus, halfword_copy_skip)) {
+        if (options.trace_tail != 0) {
+          record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
+        }
+        executed_steps += charged_wait_skip_steps(options, halfword_copy_skip.instructions);
+        record_wait_skip_stat(wait_skip_stats, "halfword-table-copy", halfword_copy_skip.pc,
+                              halfword_copy_skip.bytes, halfword_copy_skip.instructions,
+                              halfword_copy_skip.source, halfword_copy_skip.destination);
+        if (should_log_wait_skip(wait_skip_log_counts, 18u, halfword_copy_skip.pc)) {
+          log_halfword_copy_skip(*debug_output, executed_steps, cpu.state(), halfword_copy_skip);
+        }
+        if (options.run_peripherals) {
+          const auto cycles_after = cpu.state().cycles;
+          peripheral_cycle_accum += cycles_after >= cycles_before ? cycles_after - cycles_before : 0;
+          if (peripheral_cycle_accum >= options.peripheral_quantum) {
+            bus.advance_peripherals(peripheral_cycle_accum);
+            peripheral_cycle_accum = 0;
+            request_peripheral_interrupts(cpu, bus);
+          }
+        }
+        continue;
+      }
+      TableLookupSkipResult table_lookup_skip;
+      if (try_skip_eight_slot_table_lookup_loop(cpu, bus, table_lookup_skip)) {
+        if (options.trace_tail != 0) {
+          record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
+        }
+        executed_steps += charged_wait_skip_steps(options, table_lookup_skip.instructions);
+        record_wait_skip_stat(wait_skip_stats, "table-lookup8", table_lookup_skip.pc, table_lookup_skip.probes,
+                              table_lookup_skip.instructions, table_lookup_skip.table, table_lookup_skip.key);
+        if (should_log_wait_skip(wait_skip_log_counts, 20u, table_lookup_skip.pc)) {
+          log_table_lookup_skip(*debug_output, executed_steps, cpu.state(), table_lookup_skip);
+        }
+        if (options.run_peripherals) {
+          const auto cycles_after = cpu.state().cycles;
+          peripheral_cycle_accum += cycles_after >= cycles_before ? cycles_after - cycles_before : 0;
+          if (peripheral_cycle_accum >= options.peripheral_quantum) {
+            bus.advance_peripherals(peripheral_cycle_accum);
+            peripheral_cycle_accum = 0;
+            request_peripheral_interrupts(cpu, bus);
+          }
+        }
+        continue;
+      }
+      BitCountSkipResult bit_count_skip;
+      if (try_skip_byte_zero_bit_count_function(cpu, bus, bit_count_skip)) {
+        if (options.trace_tail != 0) {
+          record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
+        }
+        executed_steps += charged_wait_skip_steps(options, bit_count_skip.instructions);
+        record_wait_skip_stat(wait_skip_stats, "bit-zero-count", bit_count_skip.pc, 1,
+                              bit_count_skip.instructions, bit_count_skip.input, bit_count_skip.result);
+        if (should_log_wait_skip(wait_skip_log_counts, 16u, bit_count_skip.pc)) {
+          log_bit_count_skip(*debug_output, executed_steps, cpu.state(), bit_count_skip);
+        }
+        if (options.run_peripherals) {
+          const auto cycles_after = cpu.state().cycles;
+          peripheral_cycle_accum += cycles_after >= cycles_before ? cycles_after - cycles_before : 0;
+          if (peripheral_cycle_accum >= options.peripheral_quantum) {
+            bus.advance_peripherals(peripheral_cycle_accum);
+            peripheral_cycle_accum = 0;
+            request_peripheral_interrupts(cpu, bus);
+          }
+        }
+        continue;
+      }
+      ReadyPollFunctionSkipResult ready_poll_skip;
+      if (try_skip_nand_ready_poll_function(cpu, bus, ready_poll_skip)) {
+        if (options.trace_tail != 0) {
+          record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
+        }
+        executed_steps += charged_wait_skip_steps(options, ready_poll_skip.instructions);
+        record_wait_skip_stat(wait_skip_stats, "nand-ready-poll", ready_poll_skip.pc, 0,
+                              ready_poll_skip.instructions, ready_poll_skip.address, ready_poll_skip.mask);
+        if (should_log_wait_skip(wait_skip_log_counts, 17u, ready_poll_skip.pc)) {
+          log_ready_poll_function_skip(*debug_output, executed_steps, cpu.state(), ready_poll_skip);
+        }
+        if (options.run_peripherals) {
+          const auto cycles_after = cpu.state().cycles;
+          peripheral_cycle_accum += cycles_after >= cycles_before ? cycles_after - cycles_before : 0;
+          if (peripheral_cycle_accum >= options.peripheral_quantum) {
+            bus.advance_peripherals(peripheral_cycle_accum);
+            peripheral_cycle_accum = 0;
+            request_peripheral_interrupts(cpu, bus);
+          }
+        }
+        continue;
+      }
+      EccBlockCheckSkipResult ecc_check_skip;
+      if (try_skip_ecc_block_check_function(cpu, bus, ecc_check_skip)) {
+        if (options.trace_tail != 0) {
+          record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
+        }
+        executed_steps += charged_wait_skip_steps(options, ecc_check_skip.instructions);
+        record_wait_skip_stat(wait_skip_stats, "ecc-block-check", ecc_check_skip.pc, ecc_check_skip.bytes,
+                              ecc_check_skip.instructions, ecc_check_skip.data, ecc_check_skip.page);
+        if (should_log_wait_skip(wait_skip_log_counts, 19u, ecc_check_skip.pc)) {
+          log_ecc_block_check_skip(*debug_output, executed_steps, cpu.state(), ecc_check_skip);
+        }
+        if (options.run_peripherals) {
+          const auto cycles_after = cpu.state().cycles;
+          peripheral_cycle_accum += cycles_after >= cycles_before ? cycles_after - cycles_before : 0;
+          if (peripheral_cycle_accum >= options.peripheral_quantum) {
+            bus.advance_peripherals(peripheral_cycle_accum);
+            peripheral_cycle_accum = 0;
+            request_peripheral_interrupts(cpu, bus);
+          }
+        }
+        continue;
+      }
       ByteCopySkipResult byte_copy_skip;
+      if (try_skip_counted_byte_copy_function(cpu, bus, byte_copy_skip)) {
+        if (options.trace_tail != 0) {
+          record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
+        }
+        executed_steps += charged_wait_skip_steps(options, byte_copy_skip.instructions);
+        record_wait_skip_stat(wait_skip_stats, "byte-copy-func", byte_copy_skip.pc, byte_copy_skip.bytes,
+                              byte_copy_skip.instructions, byte_copy_skip.source, byte_copy_skip.destination);
+        if (should_log_wait_skip(wait_skip_log_counts, 15u, byte_copy_skip.pc)) {
+          log_byte_copy_skip(*debug_output, executed_steps, cpu.state(), byte_copy_skip);
+        }
+        if (options.run_peripherals) {
+          const auto cycles_after = cpu.state().cycles;
+          peripheral_cycle_accum += cycles_after >= cycles_before ? cycles_after - cycles_before : 0;
+          if (peripheral_cycle_accum >= options.peripheral_quantum) {
+            bus.advance_peripherals(peripheral_cycle_accum);
+            peripheral_cycle_accum = 0;
+            request_peripheral_interrupts(cpu, bus);
+          }
+        }
+        continue;
+      }
       if (try_skip_absolute_byte_copy_loop(cpu, bus, byte_copy_skip)) {
         if (options.trace_tail != 0) {
           record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
         }
         executed_steps += charged_wait_skip_steps(options, byte_copy_skip.instructions);
+        record_wait_skip_stat(wait_skip_stats, "byte-copy", byte_copy_skip.pc, byte_copy_skip.bytes,
+                              byte_copy_skip.instructions, byte_copy_skip.source, byte_copy_skip.destination);
         if (should_log_wait_skip(wait_skip_log_counts, 10u, byte_copy_skip.pc)) {
           log_byte_copy_skip(*debug_output, executed_steps, cpu.state(), byte_copy_skip);
         }
@@ -2644,6 +3552,8 @@ int main(int argc, char **argv) {
           record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
         }
         executed_steps += charged_wait_skip_steps(options, byte_copy_skip.instructions);
+        record_wait_skip_stat(wait_skip_stats, "byte-copy", byte_copy_skip.pc, byte_copy_skip.bytes,
+                              byte_copy_skip.instructions, byte_copy_skip.source, byte_copy_skip.destination);
         if (should_log_wait_skip(wait_skip_log_counts, 11u, byte_copy_skip.pc)) {
           log_byte_copy_skip(*debug_output, executed_steps, cpu.state(), byte_copy_skip);
         }
@@ -2663,6 +3573,8 @@ int main(int argc, char **argv) {
           record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
         }
         executed_steps += charged_wait_skip_steps(options, byte_copy_skip.instructions);
+        record_wait_skip_stat(wait_skip_stats, "byte-copy", byte_copy_skip.pc, byte_copy_skip.bytes,
+                              byte_copy_skip.instructions, byte_copy_skip.source, byte_copy_skip.destination);
         if (should_log_wait_skip(wait_skip_log_counts, 13u, byte_copy_skip.pc)) {
           log_byte_copy_skip(*debug_output, executed_steps, cpu.state(), byte_copy_skip);
         }
@@ -2682,8 +3594,32 @@ int main(int argc, char **argv) {
           record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
         }
         executed_steps += charged_wait_skip_steps(options, byte_copy_skip.instructions);
+        record_wait_skip_stat(wait_skip_stats, "byte-copy", byte_copy_skip.pc, byte_copy_skip.bytes,
+                              byte_copy_skip.instructions, byte_copy_skip.source, byte_copy_skip.destination);
         if (should_log_wait_skip(wait_skip_log_counts, 9u, byte_copy_skip.pc)) {
           log_byte_copy_skip(*debug_output, executed_steps, cpu.state(), byte_copy_skip);
+        }
+        if (options.run_peripherals) {
+          const auto cycles_after = cpu.state().cycles;
+          peripheral_cycle_accum += cycles_after >= cycles_before ? cycles_after - cycles_before : 0;
+          if (peripheral_cycle_accum >= options.peripheral_quantum) {
+            bus.advance_peripherals(peripheral_cycle_accum);
+            peripheral_cycle_accum = 0;
+            request_peripheral_interrupts(cpu, bus);
+          }
+        }
+        continue;
+      }
+      ByteSumSkipResult byte_sum_skip;
+      if (try_skip_byte_sum_loop(cpu, bus, byte_sum_skip)) {
+        if (options.trace_tail != 0) {
+          record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
+        }
+        executed_steps += charged_wait_skip_steps(options, byte_sum_skip.instructions);
+        record_wait_skip_stat(wait_skip_stats, "byte-sum", byte_sum_skip.pc, byte_sum_skip.bytes,
+                              byte_sum_skip.instructions, byte_sum_skip.source, 0);
+        if (should_log_wait_skip(wait_skip_log_counts, 14u, byte_sum_skip.pc)) {
+          log_byte_sum_skip(*debug_output, executed_steps, cpu.state(), byte_sum_skip);
         }
         if (options.run_peripherals) {
           const auto cycles_after = cpu.state().cycles;
@@ -2864,6 +3800,13 @@ int main(int argc, char **argv) {
                   << c33::disassemble_basic(op) << "\n";
       }
     }
+    if (options.pc_sample_interval != 0 && executed_steps >= next_pc_sample_step) {
+      const auto op = bus.fetch16(pc);
+      record_pc_sample(pc_sample_stats, pc, op);
+      do {
+        next_pc_sample_step += options.pc_sample_interval;
+      } while (next_pc_sample_step <= executed_steps);
+    }
     const auto unknown_before = unknown_total();
     const auto cycles_before = cpu.state().cycles;
     const auto result = cpu.step();
@@ -2918,6 +3861,9 @@ int main(int argc, char **argv) {
       }
     }
   }
+
+  dump_wait_skip_stats(*debug_output, wait_skip_stats);
+  dump_pc_sample_stats(*debug_output, pc_sample_stats, options.pc_sample_interval);
 
   for (const auto &dump : options.vram_image_dumps) {
     if (!write_vram_image(bus, dump, error)) {
