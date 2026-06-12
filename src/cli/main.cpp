@@ -1339,6 +1339,54 @@ bool try_skip_indexed_byte_copy_loop(c33::Cpu &cpu, c33::Bus &bus, ByteCopySkipR
   return true;
 }
 
+bool try_skip_fixed_source_byte_copy_loop(c33::Cpu &cpu, c33::Bus &bus,
+                                          ByteCopySkipResult &skip_result) {
+  auto &state = cpu.state();
+  skip_result = {};
+  if (state.halted || state.faulted || state.ext.pending || state.delay.pending || state.repeat.active ||
+      has_pending_external_interrupt(state)) {
+    return false;
+  }
+
+  const auto pc = state.pc;
+  if (bus.fetch16(pc) != 0x2464u || bus.fetch16(pc + 2u) != 0x3514u ||
+      bus.fetch16(pc + 4u) != 0x6415u || bus.fetch16(pc + 6u) != 0x1afdu) {
+    return false;
+  }
+
+  const auto bytes = state.r[5];
+  if (bytes == 0 || bytes > 16u * 1024u * 1024u) {
+    return false;
+  }
+
+  const auto source = state.r[6] & 0x0fffffffu;
+  auto destination = state.r[1] & 0x0fffffffu;
+  skip_result.pc = pc;
+  skip_result.source = source;
+  skip_result.destination = destination;
+  skip_result.bytes = bytes;
+  skip_result.instructions = static_cast<std::uint64_t>(bytes) * 4u;
+
+  std::uint8_t last = 0;
+  for (std::uint32_t i = 0; i < bytes; ++i) {
+    last = bus.read8(source);
+    bus.write8(destination, last);
+    destination = (destination + 1u) & 0x0fffffffu;
+  }
+
+  skip_result.final_source = source;
+  skip_result.final_destination = destination;
+  state.r[1] = destination;
+  state.r[4] = last;
+  state.r[5] = 0;
+  state.psr.set_nzvc_sub(1, 1, 0);
+  state.pc = (pc + 8u) & 0x0ffffffeu;
+  state.cycles += skip_result.instructions;
+  state.ext.clear();
+  state.delay.clear();
+  return true;
+}
+
 bool try_skip_nested_delay_function(c33::Cpu &cpu, c33::Bus &bus, DelayLoopSkipResult &skip_result) {
   auto &state = cpu.state();
   skip_result = {};
@@ -2597,6 +2645,25 @@ int main(int argc, char **argv) {
         }
         executed_steps += charged_wait_skip_steps(options, byte_copy_skip.instructions);
         if (should_log_wait_skip(wait_skip_log_counts, 11u, byte_copy_skip.pc)) {
+          log_byte_copy_skip(*debug_output, executed_steps, cpu.state(), byte_copy_skip);
+        }
+        if (options.run_peripherals) {
+          const auto cycles_after = cpu.state().cycles;
+          peripheral_cycle_accum += cycles_after >= cycles_before ? cycles_after - cycles_before : 0;
+          if (peripheral_cycle_accum >= options.peripheral_quantum) {
+            bus.advance_peripherals(peripheral_cycle_accum);
+            peripheral_cycle_accum = 0;
+            request_peripheral_interrupts(cpu, bus);
+          }
+        }
+        continue;
+      }
+      if (try_skip_fixed_source_byte_copy_loop(cpu, bus, byte_copy_skip)) {
+        if (options.trace_tail != 0) {
+          record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
+        }
+        executed_steps += charged_wait_skip_steps(options, byte_copy_skip.instructions);
+        if (should_log_wait_skip(wait_skip_log_counts, 13u, byte_copy_skip.pc)) {
           log_byte_copy_skip(*debug_output, executed_steps, cpu.state(), byte_copy_skip);
         }
         if (options.run_peripherals) {
