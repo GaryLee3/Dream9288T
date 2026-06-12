@@ -1295,6 +1295,58 @@ bool try_skip_byte_fill_loop(c33::Cpu &cpu, c33::Bus &bus, ByteFillSkipResult &s
   }
 
   const auto pc = state.pc;
+  static constexpr std::array<std::uint16_t, 6> kIndexedPattern{
+      0x2254u, // add %r4,%r5
+      0x344au, // ld.b [%r4],%r10
+      0x6015u, // add %r5,1
+      0x2a75u, // cmp %r5,%r7
+      0x0dfcu, // jrlt.d -8
+      0x2e64u, // ld.w %r4,%r6
+  };
+  bool indexed_pattern = true;
+  for (std::size_t i = 0; i < kIndexedPattern.size(); ++i) {
+    if (bus.fetch16(pc + static_cast<std::uint32_t>(i * 2u)) != kIndexedPattern[i]) {
+      indexed_pattern = false;
+      break;
+    }
+  }
+  if (indexed_pattern) {
+    const auto index = state.r[5];
+    const auto limit = state.r[7];
+    if ((state.r[4] & 0x0fffffffu) != (state.r[6] & 0x0fffffffu) || index >= limit) {
+      return false;
+    }
+
+    const auto bytes = limit - index;
+    if (bytes > 16u * 1024u * 1024u) {
+      return false;
+    }
+
+    const auto base = state.r[6] & 0x0fffffffu;
+    auto destination = (base + index) & 0x0fffffffu;
+    const auto value = static_cast<std::uint8_t>(state.r[10] & 0xffu);
+    skip_result.pc = pc;
+    skip_result.destination = destination;
+    skip_result.value = value;
+    skip_result.bytes = bytes;
+    skip_result.instructions = static_cast<std::uint64_t>(bytes) * 6u;
+
+    for (std::uint32_t i = 0; i < bytes; ++i) {
+      bus.write8(destination, value);
+      destination = (destination + 1u) & 0x0fffffffu;
+    }
+
+    skip_result.final_destination = destination;
+    state.r[4] = state.r[6];
+    state.r[5] = limit;
+    state.psr.set_nzvc_sub(limit, limit, 0);
+    state.pc = (pc + 12u) & 0x0ffffffeu;
+    state.cycles += skip_result.instructions;
+    state.ext.clear();
+    state.delay.clear();
+    return true;
+  }
+
   static constexpr std::array<std::uint16_t, 6> kPattern{
       0x6808u, // cmp %r8,0
       0x1804u, // jreq +8
@@ -3040,7 +3092,8 @@ std::string hex_string(std::uint32_t value, unsigned width) {
 }
 
 bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64_t executed_steps,
-                          const LiveStatusRequest &request, std::string &error) {
+                          const LiveStatusRequest &request, std::string &error,
+                          const char *run_status = nullptr) {
   static constexpr std::uint32_t kLcdcHorizontalPanelSize = 0x00380042u;
   static constexpr std::uint32_t kLcdcVerticalPanelSize = 0x0038004cu;
   static constexpr std::uint32_t kLcdcMode0 = 0x00380200u;
@@ -3083,7 +3136,7 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
   const bool external_vram = (screen_start & 0x8000u) != 0;
   const auto saddr = static_cast<std::uint32_t>(screen_start & 0x7fffu);
   const auto source_offset = external_vram ? saddr * 32u : saddr * 2u;
-  const char *status = state.faulted ? "faulted" : (state.halted ? "halted" : "running");
+  const char *status = run_status != nullptr ? run_status : (state.faulted ? "faulted" : (state.halted ? "halted" : "running"));
 
   std::FILE *file = std::fopen(request.path.c_str(), "wb");
   if (!file) {
@@ -4185,7 +4238,8 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
-  if (!options.live_status.path.empty() && !write_live_status_js(cpu.state(), bus, executed_steps, options.live_status, error)) {
+  if (!options.live_status.path.empty() &&
+      !write_live_status_js(cpu.state(), bus, executed_steps, options.live_status, error, "complete")) {
     std::cerr << error << "\n";
     return 1;
   }
