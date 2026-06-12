@@ -256,6 +256,30 @@ struct ReadyPollFunctionSkipResult {
   std::uint64_t instructions = 0;
 };
 
+struct NandSpare16ReadSkipResult {
+  std::uint32_t pc = 0;
+  std::uint32_t page = 0;
+  std::uint32_t destination = 0;
+  std::uint32_t final_destination = 0;
+  std::uint32_t return_pc = 0;
+  std::uint8_t last = 0;
+  std::uint64_t bytes = 0;
+  std::uint64_t instructions = 0;
+};
+
+struct NandMarkerCheckSkipResult {
+  std::uint32_t pc = 0;
+  std::uint32_t page = 0;
+  std::uint32_t return_pc = 0;
+  std::uint8_t first = 0;
+  std::uint8_t second = 0;
+  std::uint32_t first_zero_bits = 0;
+  std::uint32_t second_zero_bits = 0;
+  std::uint32_t result = 0;
+  std::uint64_t bytes = 0;
+  std::uint64_t instructions = 0;
+};
+
 struct EccBlockCheckSkipResult {
   std::uint32_t pc = 0;
   std::uint32_t page = 0;
@@ -843,6 +867,17 @@ std::uint32_t pop_return_address(c33::CpuState &state, c33::Bus &bus) {
   const auto return_pc = bus.read32(state.sp) & 0x0ffffffeu;
   state.sp += 4;
   return return_pc;
+}
+
+std::uint32_t count_zero_bits8(std::uint32_t value) {
+  value &= 0xffu;
+  std::uint32_t zero_bits = 0;
+  for (std::uint32_t bit = 0; bit < 8u; ++bit) {
+    if ((value & (1u << bit)) == 0) {
+      ++zero_bits;
+    }
+  }
+  return zero_bits;
 }
 
 bool try_fast_forward_delay_loop(c33::Cpu &cpu, c33::Bus &bus, std::uint64_t max_iterations,
@@ -1559,12 +1594,7 @@ bool try_skip_byte_zero_bit_count_function(c33::Cpu &cpu, c33::Bus &bus,
   }
 
   const auto input = state.r[6] & 0xffu;
-  std::uint32_t zero_bits = 0;
-  for (std::uint32_t bit = 0; bit < 8u; ++bit) {
-    if ((input & (1u << bit)) == 0) {
-      ++zero_bits;
-    }
-  }
+  const auto zero_bits = count_zero_bits8(input);
 
   skip_result.pc = pc;
   skip_result.input = input;
@@ -1639,6 +1669,200 @@ bool try_skip_nand_ready_poll_function(c33::Cpu &cpu, c33::Bus &bus,
   state.psr.set_c(false);
   state.psr.set_v(false);
   state.psr.set_nz(0);
+  skip_result.return_pc = pop_return_address(state, bus);
+  state.pc = skip_result.return_pc;
+  state.cycles += skip_result.instructions;
+  state.ext.clear();
+  state.delay.clear();
+  return true;
+}
+
+bool try_skip_nand_spare16_read_function(c33::Cpu &cpu, c33::Bus &bus,
+                                         NandSpare16ReadSkipResult &skip_result) {
+  auto &state = cpu.state();
+  skip_result = {};
+  if (state.halted || state.faulted || state.ext.pending || state.delay.pending || state.repeat.active ||
+      has_pending_external_interrupt(state)) {
+    return false;
+  }
+
+  const auto pc = state.pc;
+  static constexpr std::array<std::uint16_t, 66> kPattern{
+      0x0201u, 0x2e71u, 0xc006u, 0xc000u, 0x6e20u, 0xac01u, 0xc000u, 0xd00bu,
+      0x6d95u, 0xb054u, 0xc080u, 0xc000u, 0x6c07u, 0x6c04u, 0x3474u, 0xac54u,
+      0xb055u, 0x2e64u, 0x7034u, 0x8c44u, 0x3474u, 0x6c84u, 0x3474u, 0x2e64u,
+      0x8824u, 0x3474u, 0x2e64u, 0x8884u, 0x8824u, 0x3474u, 0x8886u, 0x8886u,
+      0x8826u, 0x3476u, 0xac55u, 0xb054u, 0xc000u, 0x6f04u, 0x3474u, 0xac54u,
+      0xc009u, 0x6d86u, 0x0000u, 0x0000u, 0x0000u, 0x2e45u, 0x6bf5u, 0x1a04u,
+      0xb001u, 0x1f0fu, 0x2e54u, 0x6d05u, 0xc080u, 0xc000u, 0x6c06u, 0x2464u,
+      0x3514u, 0x6415u, 0x1afdu, 0xc006u, 0xc000u, 0x6e25u, 0xb051u, 0x6c04u,
+      0x0241u, 0x0640u,
+  };
+  for (std::size_t i = 0; i < kPattern.size(); ++i) {
+    if (i >= 42u && i <= 44u) {
+      continue;
+    }
+    if (bus.fetch16(pc + static_cast<std::uint32_t>(i * 2u)) != kPattern[i]) {
+      return false;
+    }
+  }
+  const auto call_ext0 = bus.fetch16(pc + 84u);
+  const auto call_ext1 = bus.fetch16(pc + 86u);
+  const auto call_op = bus.fetch16(pc + 88u);
+  if (call_ext0 != 0xdff8u || (call_ext1 != 0xdffdu && call_ext1 != 0xdffeu) ||
+      (call_op & 0xf800u) != 0x1800u) {
+    return false;
+  }
+
+  static constexpr std::uint32_t kPort2Data = 0x000402d9u;
+  static constexpr std::uint32_t kP51Data = 0x00300022u;
+  static constexpr std::uint32_t kNandData = 0x04000000u;
+
+  const auto page = state.r[6];
+  auto destination = state.r[7] & 0x0fffffffu;
+  const auto first_column = static_cast<std::uint8_t>((page & 0x03u) << 4u);
+  const auto row0 = static_cast<std::uint8_t>((page >> 2u) & 0xffu);
+  const auto row1 = static_cast<std::uint8_t>((page >> 10u) & 0xffu);
+  const auto row2 = static_cast<std::uint8_t>((page >> 18u) & 0xffu);
+
+  bus.write8(kP51Data, static_cast<std::uint8_t>(bus.read8(kP51Data) & ~0x02u));
+  bus.write8(kPort2Data, static_cast<std::uint8_t>(bus.read8(kPort2Data) | 0x10u));
+  bus.write8(kNandData, 0x00u);
+  bus.write8(kPort2Data, static_cast<std::uint8_t>((bus.read8(kPort2Data) & ~0x10u) | 0x20u));
+  bus.write8(kNandData, first_column);
+  bus.write8(kNandData, 0x08u);
+  bus.write8(kNandData, row0);
+  bus.write8(kNandData, row1);
+  bus.write8(kNandData, row2);
+  bus.write8(kPort2Data, static_cast<std::uint8_t>((bus.read8(kPort2Data) & ~0x20u) | 0x10u));
+  bus.write8(kNandData, 0x30u);
+  bus.write8(kPort2Data, static_cast<std::uint8_t>(bus.read8(kPort2Data) & ~0x10u));
+
+  std::uint8_t last = 0;
+  for (std::uint32_t i = 0; i < 16u; ++i) {
+    last = bus.read8(kNandData);
+    bus.write8(destination, last);
+    destination = (destination + 1u) & 0x0fffffffu;
+  }
+  bus.write8(kP51Data, static_cast<std::uint8_t>(bus.read8(kP51Data) | 0x02u));
+
+  skip_result.pc = pc;
+  skip_result.page = page;
+  skip_result.destination = state.r[7] & 0x0fffffffu;
+  skip_result.final_destination = destination;
+  skip_result.last = last;
+  skip_result.bytes = 16u;
+  skip_result.instructions = 66u;
+
+  state.r[4] = 0;
+  state.r[5] = kP51Data;
+  state.r[6] = kNandData;
+  state.r[7] = kNandData;
+  state.psr.set_nzvc_sub(0, 0, 0);
+  skip_result.return_pc = pop_return_address(state, bus);
+  state.pc = skip_result.return_pc;
+  state.cycles += skip_result.instructions;
+  state.ext.clear();
+  state.delay.clear();
+  return true;
+}
+
+bool try_skip_nand_marker_check_function(c33::Cpu &cpu, c33::Bus &bus,
+                                         NandMarkerCheckSkipResult &skip_result) {
+  auto &state = cpu.state();
+  skip_result = {};
+  if (state.halted || state.faulted || state.ext.pending || state.delay.pending || state.repeat.active ||
+      has_pending_external_interrupt(state)) {
+    return false;
+  }
+
+  const auto pc = state.pc;
+  static constexpr std::array<std::uint16_t, 117> kPattern{
+      0x0201u, 0x2e61u, 0xc006u, 0xc000u, 0x6e20u, 0xac01u, 0xc000u, 0xd00bu,
+      0x6d95u, 0xb054u, 0xc080u, 0xc000u, 0x6c06u, 0x6c07u, 0x3467u, 0xac54u,
+      0xb055u, 0x3467u, 0x6c84u, 0x3464u, 0x2e14u, 0x8c64u, 0x3464u, 0x2e14u,
+      0x8824u, 0x3464u, 0x2e14u, 0x8884u, 0x8824u, 0x3464u, 0xac55u, 0xb054u,
+      0xc000u, 0x6f04u, 0x3464u, 0xac54u, 0xc009u, 0x6d86u, 0x0000u, 0x0000u,
+      0x0000u, 0x2e45u, 0x6bf5u, 0x1a04u, 0xb001u, 0x1f46u, 0x6ff4u, 0xc080u,
+      0xc000u, 0x6c04u, 0x2446u, 0x0000u, 0x0000u, 0x0000u, 0xa566u, 0x6814u,
+      0x1036u, 0xc000u, 0xd00bu, 0x6d95u, 0xb054u, 0xc080u, 0xc000u, 0x6c00u,
+      0x6c06u, 0x3406u, 0xac54u, 0xb055u, 0x3406u, 0x6c84u, 0x3404u, 0x2e14u,
+      0x8c64u, 0x7414u, 0x3404u, 0x2e14u, 0x8824u, 0x3404u, 0x2e14u, 0x8884u,
+      0x8824u, 0x3404u, 0xac55u, 0xb054u, 0xc000u, 0x6f04u, 0x3404u, 0xac54u,
+      0xc009u, 0x6d86u, 0x0000u, 0x0000u, 0x0000u, 0x6bf4u, 0x1810u, 0x2406u,
+      0xc006u, 0xc000u, 0x6e25u, 0xb051u, 0x0000u, 0x0000u, 0x0000u, 0xa566u,
+      0x2e45u, 0x6815u, 0x1109u, 0x6ff4u, 0x1f07u, 0x6c04u, 0xc006u, 0xc000u,
+      0x6e25u, 0xb051u, 0x6ff4u, 0x0241u, 0x0640u,
+  };
+  for (std::size_t i = 0; i < kPattern.size(); ++i) {
+    if ((i >= 38u && i <= 40u) || (i >= 51u && i <= 53u) || (i >= 90u && i <= 92u) ||
+        (i >= 100u && i <= 102u)) {
+      continue;
+    }
+    if (bus.fetch16(pc + static_cast<std::uint32_t>(i * 2u)) != kPattern[i]) {
+      return false;
+    }
+  }
+  const auto call_like = [&](std::size_t index) {
+    const auto ext0 = bus.fetch16(pc + static_cast<std::uint32_t>(index * 2u));
+    const auto ext1 = bus.fetch16(pc + static_cast<std::uint32_t>((index + 1u) * 2u));
+    const auto op = bus.fetch16(pc + static_cast<std::uint32_t>((index + 2u) * 2u));
+    return ext0 == 0xdff8u && ext1 >= 0xdff8u && ext1 <= 0xdfffu && (op & 0xf800u) == 0x1800u;
+  };
+  if (!call_like(38u) || !call_like(51u) || !call_like(90u) || !call_like(100u)) {
+    return false;
+  }
+
+  static constexpr std::uint32_t kPort2Data = 0x000402d9u;
+  static constexpr std::uint32_t kP51Data = 0x00300022u;
+  static constexpr std::uint32_t kNandData = 0x04000000u;
+
+  const auto page = state.r[6];
+  const auto issue_read = [&](std::uint8_t row_low_adjust) {
+    bus.write8(kP51Data, static_cast<std::uint8_t>(bus.read8(kP51Data) & ~0x02u));
+    bus.write8(kPort2Data, static_cast<std::uint8_t>(bus.read8(kPort2Data) | 0x10u));
+    bus.write8(kNandData, 0x00u);
+    bus.write8(kPort2Data, static_cast<std::uint8_t>((bus.read8(kPort2Data) & ~0x10u) | 0x20u));
+    bus.write8(kNandData, 0x00u);
+    bus.write8(kNandData, 0x08u);
+    bus.write8(kNandData, static_cast<std::uint8_t>(((page << 6u) | row_low_adjust) & 0xffu));
+    bus.write8(kNandData, static_cast<std::uint8_t>((page >> 2u) & 0xffu));
+    bus.write8(kNandData, static_cast<std::uint8_t>((page >> 10u) & 0xffu));
+    bus.write8(kPort2Data, static_cast<std::uint8_t>((bus.read8(kPort2Data) & ~0x20u) | 0x10u));
+    bus.write8(kNandData, 0x30u);
+    bus.write8(kPort2Data, static_cast<std::uint8_t>(bus.read8(kPort2Data) & ~0x10u));
+    return bus.read8(kNandData);
+  };
+
+  const auto first = issue_read(0u);
+  const auto first_zero_bits = count_zero_bits8(first);
+  std::uint8_t second = 0xffu;
+  std::uint32_t second_zero_bits = 8u;
+  std::uint32_t result = 0xffffffffu;
+  if (first_zero_bits <= 1u) {
+    second = issue_read(1u);
+    bus.write8(kP51Data, static_cast<std::uint8_t>(bus.read8(kP51Data) | 0x02u));
+    second_zero_bits = count_zero_bits8(second);
+    result = second_zero_bits <= 1u ? 0u : 0xffffffffu;
+  } else {
+    bus.write8(kP51Data, static_cast<std::uint8_t>(bus.read8(kP51Data) | 0x02u));
+  }
+
+  skip_result.pc = pc;
+  skip_result.page = page;
+  skip_result.first = first;
+  skip_result.second = second;
+  skip_result.first_zero_bits = first_zero_bits;
+  skip_result.second_zero_bits = second_zero_bits;
+  skip_result.result = result;
+  skip_result.bytes = first_zero_bits <= 1u ? 2u : 1u;
+  skip_result.instructions = first_zero_bits <= 1u ? 118u : 70u;
+
+  state.r[4] = result;
+  state.r[5] = first_zero_bits <= 1u ? second_zero_bits : kP51Data;
+  state.r[6] = first_zero_bits <= 1u ? second : first;
+  state.r[7] = first_zero_bits <= 1u ? second_zero_bits : first_zero_bits;
+  state.psr.set_nzvc_sub(state.r[5], 1u, static_cast<std::uint64_t>(state.r[5]) - 1u);
   skip_result.return_pc = pop_return_address(state, bus);
   state.pc = skip_result.return_pc;
   state.cycles += skip_result.instructions;
@@ -2237,6 +2461,50 @@ void log_ready_poll_function_skip(std::ostream &debug_output, std::uint64_t exec
   debug_output << " return_pc=";
   format_hex32(debug_output, skip.return_pc);
   debug_output << " action=force-ready next_pc=";
+  format_hex32(debug_output, state.pc);
+  debug_output << "]\n";
+  debug_output.flush();
+}
+
+void log_nand_spare16_read_skip(std::ostream &debug_output, std::uint64_t executed_steps,
+                                const c33::CpuState &state,
+                                const NandSpare16ReadSkipResult &skip) {
+  debug_output << "[wait-skip kind=nand-spare16-read step=" << std::dec << executed_steps
+               << " cycles=" << state.cycles << " pc=";
+  format_hex32(debug_output, skip.pc);
+  debug_output << " page=";
+  format_hex32(debug_output, skip.page);
+  debug_output << " destination=";
+  format_hex32(debug_output, skip.destination);
+  debug_output << " final_destination=";
+  format_hex32(debug_output, skip.final_destination);
+  debug_output << " last=0x" << std::hex << std::setw(2) << std::setfill('0')
+               << static_cast<unsigned>(skip.last) << std::setfill(' ') << " bytes=" << std::dec
+               << skip.bytes << " return_pc=";
+  format_hex32(debug_output, skip.return_pc);
+  debug_output << " next_pc=";
+  format_hex32(debug_output, state.pc);
+  debug_output << "]\n";
+  debug_output.flush();
+}
+
+void log_nand_marker_check_skip(std::ostream &debug_output, std::uint64_t executed_steps,
+                                const c33::CpuState &state,
+                                const NandMarkerCheckSkipResult &skip) {
+  debug_output << "[wait-skip kind=nand-marker-check step=" << std::dec << executed_steps
+               << " cycles=" << state.cycles << " pc=";
+  format_hex32(debug_output, skip.pc);
+  debug_output << " page=";
+  format_hex32(debug_output, skip.page);
+  debug_output << " first=0x" << std::hex << std::setw(2) << std::setfill('0')
+               << static_cast<unsigned>(skip.first) << " first_zero_bits=" << std::dec
+               << skip.first_zero_bits << " second=0x" << std::hex << std::setw(2)
+               << std::setfill('0') << static_cast<unsigned>(skip.second) << std::setfill(' ')
+               << " second_zero_bits=" << std::dec << skip.second_zero_bits << " result=";
+  format_hex32(debug_output, skip.result);
+  debug_output << " bytes=" << std::dec << skip.bytes << " return_pc=";
+  format_hex32(debug_output, skip.return_pc);
+  debug_output << " next_pc=";
   format_hex32(debug_output, state.pc);
   debug_output << "]\n";
   debug_output.flush();
@@ -3448,6 +3716,52 @@ int main(int argc, char **argv) {
                               bit_count_skip.instructions, bit_count_skip.input, bit_count_skip.result);
         if (should_log_wait_skip(wait_skip_log_counts, 16u, bit_count_skip.pc)) {
           log_bit_count_skip(*debug_output, executed_steps, cpu.state(), bit_count_skip);
+        }
+        if (options.run_peripherals) {
+          const auto cycles_after = cpu.state().cycles;
+          peripheral_cycle_accum += cycles_after >= cycles_before ? cycles_after - cycles_before : 0;
+          if (peripheral_cycle_accum >= options.peripheral_quantum) {
+            bus.advance_peripherals(peripheral_cycle_accum);
+            peripheral_cycle_accum = 0;
+            request_peripheral_interrupts(cpu, bus);
+          }
+        }
+        continue;
+      }
+      NandMarkerCheckSkipResult nand_marker_skip;
+      if (try_skip_nand_marker_check_function(cpu, bus, nand_marker_skip)) {
+        if (options.trace_tail != 0) {
+          record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
+        }
+        executed_steps += charged_wait_skip_steps(options, nand_marker_skip.instructions);
+        record_wait_skip_stat(wait_skip_stats, "nand-marker-check", nand_marker_skip.pc,
+                              nand_marker_skip.bytes, nand_marker_skip.instructions,
+                              nand_marker_skip.page, nand_marker_skip.result);
+        if (should_log_wait_skip(wait_skip_log_counts, 22u, nand_marker_skip.pc)) {
+          log_nand_marker_check_skip(*debug_output, executed_steps, cpu.state(), nand_marker_skip);
+        }
+        if (options.run_peripherals) {
+          const auto cycles_after = cpu.state().cycles;
+          peripheral_cycle_accum += cycles_after >= cycles_before ? cycles_after - cycles_before : 0;
+          if (peripheral_cycle_accum >= options.peripheral_quantum) {
+            bus.advance_peripherals(peripheral_cycle_accum);
+            peripheral_cycle_accum = 0;
+            request_peripheral_interrupts(cpu, bus);
+          }
+        }
+        continue;
+      }
+      NandSpare16ReadSkipResult nand_spare16_skip;
+      if (try_skip_nand_spare16_read_function(cpu, bus, nand_spare16_skip)) {
+        if (options.trace_tail != 0) {
+          record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
+        }
+        executed_steps += charged_wait_skip_steps(options, nand_spare16_skip.instructions);
+        record_wait_skip_stat(wait_skip_stats, "nand-spare16-read", nand_spare16_skip.pc,
+                              nand_spare16_skip.bytes, nand_spare16_skip.instructions,
+                              nand_spare16_skip.page, nand_spare16_skip.destination);
+        if (should_log_wait_skip(wait_skip_log_counts, 21u, nand_spare16_skip.pc)) {
+          log_nand_spare16_read_skip(*debug_output, executed_steps, cpu.state(), nand_spare16_skip);
         }
         if (options.run_peripherals) {
           const auto cycles_after = cpu.state().cycles;
