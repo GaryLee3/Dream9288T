@@ -21,6 +21,11 @@ struct InterruptRequest {
   std::uint8_t level = 0;
 };
 
+struct SerialOutputByte {
+  std::uint8_t channel = 0;
+  std::uint8_t value = 0;
+};
+
 class Bus {
 public:
   static constexpr std::uint32_t kRamBase = 0x00000000u;
@@ -41,6 +46,9 @@ public:
   void advance_sleep_wakeup(std::uint64_t cycles);
   void set_key_input(std::uint8_t k5, std::uint8_t k6);
   void set_key_matrix(std::uint8_t row, std::uint8_t column, bool pressed);
+  void set_port0_external_input(std::uint8_t low_mask, std::uint8_t high_mask);
+  void set_pen_input(bool down, std::uint16_t x, std::uint16_t y,
+                     std::uint16_t width = 160, std::uint16_t height = 240);
   void set_ttbr(std::uint32_t value);
 
   [[nodiscard]] const std::vector<std::uint8_t> &ram() const { return ram_; }
@@ -52,8 +60,10 @@ public:
   [[nodiscard]] const std::vector<std::uint8_t> &rom() const { return rom_; }
   [[nodiscard]] const std::vector<UnknownAccess> &unknown_accesses() const { return unknown_accesses_; }
   [[nodiscard]] std::uint64_t suppressed_unknown_access_count() const { return suppressed_unknown_access_count_; }
+  [[nodiscard]] const std::vector<SerialOutputByte> &serial_output() const { return serial_output_; }
   [[nodiscard]] std::vector<InterruptRequest> interrupt_requests() const;
   [[nodiscard]] std::uint32_t ttbr() const;
+  void clear_serial_output();
 
   [[nodiscard]] std::uint16_t fetch16(std::uint32_t address);
   [[nodiscard]] std::uint8_t read8(std::uint32_t address);
@@ -66,7 +76,17 @@ public:
 
 private:
   enum class Region { Ram, Vram, Sdram, ExternalLow, Rom, Unknown };
-  enum class NandMode { Idle, ReadId, ReadStatus, ReadSetup, ReadSpareSetup, ReadData, ProgramSetup, EraseSetup };
+  enum class NandMode {
+    Idle,
+    ReadId,
+    ReadStatus,
+    ReadSetup,
+    ReadSpareSetup,
+    ReadData,
+    RandomReadSetup,
+    ProgramSetup,
+    EraseSetup
+  };
   struct NandEccArea {
     std::uint8_t cp = 0x3f;
     std::uint16_t lp = 0xffff;
@@ -83,6 +103,7 @@ private:
   [[nodiscard]] std::uint8_t nand_byte_at(std::uint32_t physical_offset) const;
   [[nodiscard]] std::uint8_t nand_ecc_parity_byte(std::uint32_t address) const;
   void update_nand_read_offset();
+  void update_nand_random_read_offset();
   void update_nand_spare_read_offset();
   void reset_nand_ecc();
   void update_nand_ecc(std::uint8_t value);
@@ -114,6 +135,8 @@ private:
   [[nodiscard]] bool key_input_matches(std::size_t system) const;
   [[nodiscard]] bool port_input_sample(std::size_t factor) const;
   [[nodiscard]] std::uint8_t key_matrix_sample() const;
+  void update_touch_serial_from_ports(std::uint8_t pen_port, std::uint8_t port1);
+  void update_key_matrix_ports();
   void refresh_key_input_match_latches();
   void update_input_interrupts();
   void update_sleep_level_wakeup_interrupts();
@@ -135,12 +158,15 @@ private:
   std::vector<std::uint8_t> rom_;
   std::vector<std::uint8_t> nand_dump_;
   std::uint32_t nand_read_offset_ = 0;
+  std::uint32_t nand_current_row_ = 0;
   std::array<std::uint8_t, 5> nand_address_{};
   std::uint8_t nand_address_count_ = 0;
   std::uint8_t nand_id_index_ = 0;
   NandMode nand_mode_ = NandMode::Idle;
   std::uint8_t port2_data_ = 0;
   std::uint8_t port2_ext_ = 0;
+  std::uint8_t port0_external_low_mask_ = 0;
+  std::uint8_t port0_external_high_mask_ = 0;
   std::uint8_t area_access_ = 0;
   std::uint8_t p51_data_ = 0;
   std::uint8_t p34_p35_function_ = 0;
@@ -172,6 +198,17 @@ private:
   std::array<bool, 8> port_input_previous_{};
   std::array<std::uint16_t, 8> ad_values_{};
   std::uint8_t ad_active_channel_ = 0;
+  bool pen_down_ = false;
+  std::uint16_t pen_raw_x_ = 0x03ffu;
+  std::uint16_t pen_raw_y_ = 0x03ffu;
+  bool touch_dclk_ = false;
+  bool touch_cs_ = true;
+  std::uint8_t touch_command_ = 0;
+  std::uint8_t touch_command_bits_ = 0;
+  std::uint16_t touch_shift_ = 0x03ffu;
+  std::uint8_t touch_output_bits_ = 0;
+  std::uint8_t touch_ignore_clocks_ = 0;
+  bool touch_dout_ = false;
   bool input_interrupts_dirty_ = true;
   std::array<std::uint64_t, 6> timer16_cycle_accum_{};
   std::array<std::uint64_t, 6> timer8_cycle_accum_{};
@@ -180,6 +217,7 @@ private:
   std::size_t unknown_access_limit_ = 0;
   std::uint64_t suppressed_unknown_access_count_ = 0;
   std::vector<UnknownAccess> unknown_accesses_;
+  std::vector<SerialOutputByte> serial_output_;
 };
 
 std::string describe_unknown_access(const UnknownAccess &access);

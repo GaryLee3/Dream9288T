@@ -1572,6 +1572,23 @@ void test_os_tick_timer5_compare_b_request() {
   expect(found, "16-bit timer5 compare B raises the OS tick external interrupt vector 50");
 }
 
+void test_timer16_compare_b_wrap_suppresses_later_compare_a() {
+  c33::Bus bus;
+
+  bus.write8(0x00040268u, 0x01u);
+  bus.write8(0x00040274u, 0x0cu);
+  bus.write8(0x00040284u, 0x0cu);
+  bus.write8(0x0004014bu, 0x08u);
+  bus.write16(0x000481a0u, 0xffffu);
+  bus.write16(0x000481a2u, 48000u);
+  bus.write8(0x000481a6u, 0x03u);
+  bus.advance_peripherals(70000u);
+
+  const auto flags = bus.read8(0x00040284u);
+  expect((flags & 0x04u) != 0, "16-bit timer4 compare B raises its periodic interrupt flag");
+  expect((flags & 0x08u) == 0, "16-bit timer4 compare B wraps before the later compare A flag");
+}
+
 void test_gui_timer2_compare_b_request() {
   c33::Bus bus;
 
@@ -2347,6 +2364,9 @@ void test_minimal_sdram_initial_register() {
   bus.write16(0x003a0200u, 0x0009u);
   bus.write16(0x003a0202u, 0x0004u);
   expect((bus.read16(0x003a0202u) & 0x0008u) != 0, "SDRAM MRS trigger raises SDEN");
+  bus.write16(0x003a0200u, 0x0009u);
+  bus.write16(0x003a0202u, 0x0001u);
+  expect((bus.read16(0x003a0202u) & 0x0008u) != 0, "SDRAM init trigger raises SDEN");
 
   bus.write16(0x003a0200u, 0x0000u);
   expect((bus.read16(0x003a0202u) & 0x0008u) == 0, "clearing SDON clears SDEN");
@@ -2769,6 +2789,7 @@ int main() {
   test_external_interrupt_selects_lowest_vector_when_levels_tie();
   test_interrupt_flags_and_timer16_request();
   test_os_tick_timer5_compare_b_request();
+  test_timer16_compare_b_wrap_suppresses_later_compare_a();
   test_gui_timer2_compare_b_request();
   test_sleep_wakeup_does_not_advance_internal_timers();
   test_timer_interrupt_wakes_halted_cpu();

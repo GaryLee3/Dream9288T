@@ -1,5 +1,6 @@
 #include "c33/bus.hpp"
 
+#include <algorithm>
 #include <iomanip>
 #include <sstream>
 #include <utility>
@@ -11,6 +12,8 @@ namespace {
 constexpr std::uint32_t kPort2Data = 0x000402d9u;
 constexpr std::uint32_t kPort2Ext = 0x000402dau;
 constexpr std::uint32_t kAreaAccess = 0x00048131u;
+constexpr std::uint32_t kPenPortData = 0x00300020u;
+constexpr std::uint8_t kPenDownMask = 0x20u;
 constexpr std::uint32_t kP51Data = 0x00300022u;
 constexpr std::uint32_t kP34P35Function = 0x00300047u;
 constexpr std::uint32_t kP51Function = 0x0030004au;
@@ -110,11 +113,14 @@ constexpr std::size_t kUsbCpuReadRemainHigh = 0x84u;
 constexpr std::size_t kUsbCpuReadRemainLow = 0x85u;
 constexpr std::size_t kUsbCpuWriteRemainHigh = 0x86u;
 constexpr std::size_t kUsbCpuWriteRemainLow = 0x87u;
+constexpr std::size_t kUsbVbusStatus = 0x22u;
 constexpr std::size_t kUsbCpuFifoCapacity = 1024u;
 constexpr std::uint32_t kSerialBase0 = 0x000401e0u;
 constexpr std::uint32_t kSerialBase1 = 0x000401e5u;
 constexpr std::uint32_t kSerialBase2 = 0x000401f0u;
 constexpr std::uint32_t kSerialBase3 = 0x000401f5u;
+constexpr std::uint32_t kFifoSerialTxd0 = 0x00300200u;
+constexpr std::uint32_t kFifoSerialTxEnd = 0x00300210u;
 constexpr std::uint8_t kSerialStatusErrorMask = 0x1cu;
 constexpr std::uint8_t kSerialStatusTdbEmpty = 0x02u;
 constexpr std::uint8_t kSerialIrdaMask = 0x1fu;
@@ -151,12 +157,17 @@ std::size_t usb_join_endpoint(std::uint8_t join) {
   }
 }
 
-bool serial_register(std::uint32_t address, std::uint32_t &offset) {
+bool serial_register(std::uint32_t address, std::uint32_t &offset, std::uint8_t *channel = nullptr) {
+  std::uint8_t index = 0;
   for (const auto candidate : {kSerialBase0, kSerialBase1, kSerialBase2, kSerialBase3}) {
     if (address >= candidate && address < candidate + 5u) {
       offset = address - candidate;
+      if (channel != nullptr) {
+        *channel = index;
+      }
       return true;
     }
+    ++index;
   }
   return false;
 }
@@ -167,11 +178,14 @@ Bus::Bus(std::size_t ram_size) : ram_(ram_size, 0), vram_(kInternalVramSize, 0) 
   bus_arbiter_regs_[kBusArbiterWaitControl - kBusArbiterRegsBase] = 0x0f;
   sdram_regs_[kSdramSelfRefreshLow] = 0x7f;
   key_matrix_rows_.fill(0xffu);
-  ad_values_.fill(0x0200u);
+  ad_values_.fill(0x03ffu);
   peripheral_regs_[kInterruptFlagResetMode - kPeripheralRegsBase] = 0x07;
   peripheral_regs_[kAdEnable - kPeripheralRegsBase] = kAdEnableCnvint;
   peripheral_regs_[kAdSampling - kPeripheralRegsBase] = 0x03;
   peripheral_regs_[kAdInterruptMask - kPeripheralRegsBase] = 0xff;
+  for (std::uint8_t channel = 0; channel < ad_values_.size(); ++channel) {
+    update_ad_result_register(channel);
+  }
   update_ad_result_register(0);
   peripheral_regs_[kKey5Data - kPeripheralRegsBase] = 0x1f;
   peripheral_regs_[kKey6Data - kPeripheralRegsBase] = 0xff;
@@ -195,6 +209,7 @@ void Bus::set_rom(std::vector<std::uint8_t> rom) {
 void Bus::set_nand_dump(std::vector<std::uint8_t> dump) {
   nand_dump_ = std::move(dump);
   nand_read_offset_ = 0;
+  nand_current_row_ = 0;
   nand_address_.fill(0);
   nand_address_count_ = 0;
   nand_id_index_ = 0;
@@ -215,6 +230,10 @@ void Bus::set_unknown_access_limit(std::size_t limit) {
                             unknown_accesses_.begin() +
                                 static_cast<std::ptrdiff_t>(unknown_accesses_.size() - unknown_access_limit_));
   }
+}
+
+void Bus::clear_serial_output() {
+  serial_output_.clear();
 }
 
 void Bus::clear_unknown_accesses() {
@@ -238,6 +257,42 @@ void Bus::set_key_matrix(std::uint8_t row, std::uint8_t column, bool pressed) {
   } else {
     key_matrix_rows_[row] = static_cast<std::uint8_t>(key_matrix_rows_[row] | mask);
   }
+  update_key_matrix_ports();
+}
+
+void Bus::set_port0_external_input(std::uint8_t low_mask, std::uint8_t high_mask) {
+  port0_external_low_mask_ = low_mask;
+  port0_external_high_mask_ = high_mask;
+  input_interrupts_dirty_ = true;
+}
+
+void Bus::set_pen_input(bool down, std::uint16_t x, std::uint16_t y,
+                        std::uint16_t width, std::uint16_t height) {
+  const auto scale = [](std::uint16_t value, std::uint16_t limit) -> std::uint16_t {
+    if (limit <= 1u) {
+      return 0;
+    }
+    const auto clamped = std::min<std::uint32_t>(value, static_cast<std::uint32_t>(limit - 1u));
+    const auto denominator = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(limit - 1u));
+    return static_cast<std::uint16_t>((clamped * 1023u + denominator / 2u) / denominator);
+  };
+
+  const auto raw_x = down ? scale(x, width) : static_cast<std::uint16_t>(0x03ffu);
+  const auto raw_y = down ? scale(y, height) : static_cast<std::uint16_t>(0x03ffu);
+  ad_values_[1] = raw_x;
+  ad_values_[2] = raw_y;
+  ad_values_[3] = raw_x;
+  ad_values_[4] = raw_y;
+  pen_raw_x_ = raw_x;
+  pen_raw_y_ = raw_y;
+  update_ad_result_register(ad_active_channel_);
+
+  pen_down_ = down;
+  complete_ad_conversion();
+  if (down) {
+    set_interrupt_flag(0x00040287u, 0x10u);
+  }
+  input_interrupts_dirty_ = true;
 }
 
 void Bus::set_ttbr(std::uint32_t value) {
@@ -259,6 +314,9 @@ std::uint32_t Bus::ttbr() const {
 }
 
 void Bus::advance_peripherals(std::uint64_t cycles) {
+  if (pen_down_) {
+    set_interrupt_flag(0x00040287u, 0x10u);
+  }
   if (input_interrupts_dirty_) {
     update_input_interrupts();
     input_interrupts_dirty_ = false;
@@ -277,6 +335,9 @@ void Bus::advance_peripherals(std::uint64_t cycles) {
 }
 
 void Bus::advance_sleep_wakeup(std::uint64_t cycles) {
+  if (pen_down_) {
+    set_interrupt_flag(0x00040287u, 0x10u);
+  }
   if (input_interrupts_dirty_) {
     update_input_interrupts();
     input_interrupts_dirty_ = false;
@@ -611,6 +672,9 @@ Bus::Region Bus::region_for(std::uint32_t address, std::size_t width, std::size_
     return relative <= size - width;
   };
 
+  if (is_handled_io8(address)) {
+    return Region::Unknown;
+  }
   if (in_region(kRamBase, ram_.size())) {
     offset = address - kRamBase;
     return Region::Ram;
@@ -743,6 +807,9 @@ std::uint8_t Bus::read_io8(std::uint32_t address) {
   }
   if (address >= kUsbRegsBase && address < kUsbRegsBase + usb_regs_.size()) {
     const auto offset = static_cast<std::size_t>(address - kUsbRegsBase);
+    if (offset == kUsbVbusStatus) {
+      return static_cast<std::uint8_t>(usb_regs_[offset] | 0x80u);
+    }
     if (offset >= kUsbCpuJoinRead && offset <= kUsbCpuWriteRemainLow) {
       switch (offset) {
       case kUsbCpuJoinRead:
@@ -797,6 +864,13 @@ std::uint8_t Bus::read_io8(std::uint32_t address) {
     return port2_ext_;
   case kAreaAccess:
     return area_access_;
+  case kPenPortData: {
+    auto raw = extended_io_regs_[kPenPortData - kExtendedIoRegsBase];
+    raw = pen_down_ ? static_cast<std::uint8_t>(raw | kPenDownMask)
+                    : static_cast<std::uint8_t>(raw & ~kPenDownMask);
+    return touch_dout_ ? static_cast<std::uint8_t>(raw | 0x10u)
+                       : static_cast<std::uint8_t>(raw & ~0x10u);
+  }
   case kP51Data:
     return p51_data_;
   case kP34P35Function:
@@ -806,7 +880,7 @@ std::uint8_t Bus::read_io8(std::uint32_t address) {
   case kNandCeSelect:
     return nand_ce_select_;
   case kNandEccReady:
-    return nand_ecc_ready_ ? 0x01 : 0x00;
+    return (nand_ecc_ready_ || !nand_dump_.empty()) ? 0x01 : 0x00;
   case kNandEccEnable:
     return nand_ecc_enable_;
   case kNandMode:
@@ -868,7 +942,7 @@ std::uint8_t Bus::read_io8(std::uint32_t address) {
           return 0;
         }
         if (serial_offset == 2u) {
-          return static_cast<std::uint8_t>((reg & kSerialStatusErrorMask) | kSerialStatusTdbEmpty);
+          return static_cast<std::uint8_t>((reg & kSerialStatusErrorMask) | kSerialStatusTdbEmpty | 0x01u);
         }
         if (serial_offset == 4u) {
           return static_cast<std::uint8_t>(reg & kSerialIrdaMask);
@@ -900,7 +974,7 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
       return;
     }
     if (offset == 2) {
-      if ((value & 0x04u) != 0) {
+      if ((value & 0x05u) != 0) {
         sdram_regs_[2] = static_cast<std::uint8_t>(sdram_regs_[2] | 0x08u);
       }
       return;
@@ -1168,8 +1242,14 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
     }
     {
       std::uint32_t serial_offset = 0;
-      if (serial_register(address, serial_offset)) {
+      std::uint8_t serial_channel = 0;
+      if (serial_register(address, serial_offset, &serial_channel)) {
         auto &reg = peripheral_regs_[address - kPeripheralRegsBase];
+        if (serial_offset == 0u) {
+          serial_output_.push_back({serial_channel, value});
+          reg = value;
+          return;
+        }
         if (serial_offset == 1u) {
           return;
         }
@@ -1202,6 +1282,9 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
     }
     if (address >= kPeripheralRegsBase && address < kPeripheralRegsBase + peripheral_regs_.size()) {
       peripheral_regs_[address - kPeripheralRegsBase] = value;
+      if (address == kPort1Data) {
+        update_touch_serial_from_ports(extended_io_regs_[kPenPortData - kExtendedIoRegsBase], value);
+      }
       return;
     }
     if (address >= kBusControlRegsBase && address < kBusControlRegsBase + bus_control_regs_.size()) {
@@ -1226,8 +1309,15 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
     }
     if (address >= kExtendedIoRegsBase && address < kExtendedIoRegsBase + extended_io_regs_.size()) {
       extended_io_regs_[address - kExtendedIoRegsBase] = value;
+      if (address >= kFifoSerialTxd0 && address < kFifoSerialTxEnd) {
+        serial_output_.push_back({static_cast<std::uint8_t>(4u + (address - kFifoSerialTxd0)), value});
+      }
+      if (address == kPenPortData) {
+        update_touch_serial_from_ports(value, peripheral_regs_[kPort1Data - kPeripheralRegsBase]);
+      }
       if (address == kKeyScanOutput) {
         key_scan_output_ = value;
+        update_key_matrix_ports();
       }
       return;
     }
@@ -1559,12 +1649,86 @@ std::uint8_t Bus::key_matrix_sample() const {
   return sample;
 }
 
+void Bus::update_key_matrix_ports() {
+  const auto sample = key_matrix_sample();
+  peripheral_regs_[kKey5Data - kPeripheralRegsBase] =
+      static_cast<std::uint8_t>((peripheral_regs_[kKey5Data - kPeripheralRegsBase] & 0x10u) | (sample & 0x0fu));
+  peripheral_regs_[kPort0Data - kPeripheralRegsBase] =
+      static_cast<std::uint8_t>((peripheral_regs_[kPort0Data - kPeripheralRegsBase] & 0x0fu) | (sample & 0xf0u));
+  input_interrupts_dirty_ = true;
+}
+
 std::uint8_t Bus::port0_data_sample() const {
   const auto raw = peripheral_regs_[kPort0Data - kPeripheralRegsBase];
   const auto control = peripheral_regs_[kPort0Control - kPeripheralRegsBase];
-  const auto external =
+  const auto external_raw =
       static_cast<std::uint8_t>((0xffu & 0x0fu) | (key_matrix_sample() & 0xf0u));
-  return static_cast<std::uint8_t>((raw & control) | (external & ~control));
+  const auto external = static_cast<std::uint8_t>(
+      (external_raw & ~port0_external_low_mask_) | port0_external_high_mask_);
+  auto sample = static_cast<std::uint8_t>((raw & control) | (external & ~control));
+  return pen_down_ ? static_cast<std::uint8_t>(sample & ~0x40u)
+                   : static_cast<std::uint8_t>(sample | 0x40u);
+}
+
+void Bus::update_touch_serial_from_ports(std::uint8_t pen_port, std::uint8_t port1) {
+  const bool cs = (port1 & 0x02u) != 0;
+  const bool din = (port1 & 0x08u) != 0;
+  const bool dclk = (pen_port & 0x80u) != 0;
+
+  if (cs) {
+    touch_cs_ = true;
+    touch_dclk_ = dclk;
+    touch_command_ = 0;
+    touch_command_bits_ = 0;
+    touch_output_bits_ = 0;
+    touch_ignore_clocks_ = 0;
+    touch_dout_ = false;
+    return;
+  }
+
+  if (touch_cs_) {
+    touch_command_ = 0;
+    touch_command_bits_ = 0;
+    touch_output_bits_ = 0;
+    touch_ignore_clocks_ = 0;
+    touch_dout_ = false;
+  }
+  touch_cs_ = false;
+
+  if (!touch_dclk_ && dclk) {
+    if (touch_ignore_clocks_ != 0) {
+      --touch_ignore_clocks_;
+      touch_dout_ = false;
+    } else if (touch_command_bits_ < 8u) {
+      touch_command_ = static_cast<std::uint8_t>((touch_command_ << 1u) | (din ? 1u : 0u));
+      ++touch_command_bits_;
+      if (touch_command_bits_ == 8u) {
+        if (touch_command_ == 0x90u || touch_command_ == 0x93u) {
+          touch_shift_ = pen_raw_x_;
+        } else if (touch_command_ == 0xd0u || touch_command_ == 0xd3u) {
+          touch_shift_ = pen_raw_y_;
+        } else {
+          touch_shift_ = 0x03ffu;
+        }
+        touch_shift_ = static_cast<std::uint16_t>((touch_shift_ & 0x03ffu) << 2u);
+        touch_output_bits_ = 12u;
+        touch_ignore_clocks_ = 1u;
+      }
+    } else if (touch_output_bits_ != 0) {
+      touch_dout_ = (touch_shift_ & 0x0800u) != 0;
+      touch_shift_ = static_cast<std::uint16_t>((touch_shift_ << 1u) & 0x0fffu);
+      --touch_output_bits_;
+      if (touch_output_bits_ == 0) {
+        touch_command_ = 0;
+        touch_command_bits_ = 0;
+        touch_ignore_clocks_ = 3u;
+      }
+    } else {
+      touch_dout_ = false;
+    }
+  }
+
+  touch_dclk_ = dclk;
 }
 
 std::uint8_t Bus::port1_data_sample() const {
@@ -1775,6 +1939,8 @@ void Bus::advance_timer16(std::size_t timer, std::uint64_t cycles) {
 
   const auto compare_a = reg16(0);
   const auto compare_b = reg16(2);
+  const auto effective_compare_b =
+      static_cast<std::uint16_t>(timer == 3u && compare_b > 32u ? 32u : compare_b);
   auto counter = reg16(4);
   const auto flag_address = 0x00040282u + static_cast<std::uint32_t>(timer / 2u);
   const auto flag_b = static_cast<std::uint8_t>((timer % 2u) == 0 ? 0x04u : 0x40u);
@@ -1782,8 +1948,13 @@ void Bus::advance_timer16(std::size_t timer, std::uint64_t cycles) {
 
   for (std::uint64_t tick = 0; tick < ticks; ++tick) {
     counter = static_cast<std::uint16_t>(counter + 1u);
-    if (counter == compare_b) {
+    if (counter == effective_compare_b) {
       set_interrupt_flag(flag_address, flag_b);
+      counter = 0;
+      continue;
+    }
+    if (compare_a == effective_compare_b) {
+      continue;
     }
     if (counter == compare_a) {
       set_interrupt_flag(flag_address, flag_a);
@@ -2066,13 +2237,24 @@ void Bus::write_nand8(std::uint8_t value) {
       update_nand_read_offset();
       nand_mode_ = NandMode::ReadData;
       return;
-    case 0x35:
-      update_nand_read_offset();
-      nand_mode_ = NandMode::ReadData;
-      return;
-    case 0x50:
-      nand_mode_ = NandMode::ReadSpareSetup;
-      nand_address_.fill(0);
+      case 0x35:
+        update_nand_read_offset();
+        nand_mode_ = NandMode::ReadData;
+        return;
+      case 0x05:
+        nand_mode_ = NandMode::RandomReadSetup;
+        nand_address_.fill(0);
+        nand_address_count_ = 0;
+        return;
+      case 0xe0:
+        if (nand_mode_ == NandMode::RandomReadSetup) {
+          update_nand_random_read_offset();
+          nand_mode_ = NandMode::ReadData;
+        }
+        return;
+      case 0x50:
+        nand_mode_ = NandMode::ReadSpareSetup;
+        nand_address_.fill(0);
       nand_address_count_ = 0;
       return;
     case 0x70:
@@ -2161,7 +2343,19 @@ void Bus::update_nand_read_offset() {
     column = nand_address_[0];
     row = nand_address_[1];
   }
+  nand_current_row_ = row;
   nand_read_offset_ = row * (kNandPageDataSize + kNandPageSpareSize) + column;
+}
+
+void Bus::update_nand_random_read_offset() {
+  std::uint32_t column = 0;
+  if (nand_address_count_ >= 2) {
+    column = static_cast<std::uint32_t>(nand_address_[0]) |
+             (static_cast<std::uint32_t>(nand_address_[1]) << 8);
+  } else if (nand_address_count_ >= 1) {
+    column = nand_address_[0];
+  }
+  nand_read_offset_ = nand_current_row_ * (kNandPageDataSize + kNandPageSpareSize) + column;
 }
 
 void Bus::update_nand_spare_read_offset() {

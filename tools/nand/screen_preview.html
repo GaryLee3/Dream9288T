@@ -69,9 +69,10 @@
     }
 
     .screen-wrap {
-      width: min(100%, calc(100vh * 3 / 2 - 92px));
+      width: min(100%, calc((100vh - 92px) * 2 / 3));
       max-width: 960px;
-      aspect-ratio: 3 / 2;
+      max-height: calc(100vh - 92px);
+      aspect-ratio: 2 / 3;
       display: grid;
       place-items: center;
       border: 1px solid #20241d;
@@ -167,6 +168,68 @@
       gap: 8px;
     }
 
+    .keys {
+      display: grid;
+      gap: 8px;
+      font-size: 13px;
+      color: #4c5148;
+    }
+
+    .key-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+
+    .key {
+      min-height: 28px;
+      display: grid;
+      place-items: center;
+      border: 1px solid #b7bcae;
+      border-radius: 6px;
+      background: #ffffff;
+      color: #151713;
+      font-family: Consolas, "Cascadia Mono", monospace;
+    }
+
+    .key.down {
+      background: #d9ece0;
+      border-color: #4c9a68;
+      color: #0e5d2d;
+      font-weight: 700;
+    }
+
+    .input-state {
+      font-family: Consolas, "Cascadia Mono", monospace;
+      color: #151713;
+      min-height: 18px;
+      overflow-wrap: anywhere;
+    }
+
+    .uart-log {
+      display: grid;
+      gap: 8px;
+      font-size: 13px;
+      color: #4c5148;
+    }
+
+    #uartText {
+      min-height: 96px;
+      max-height: 180px;
+      margin: 0;
+      padding: 8px;
+      overflow: auto;
+      border: 1px solid #d5d8cf;
+      border-radius: 6px;
+      background: #ffffff;
+      color: #151713;
+      font-family: Consolas, "Microsoft YaHei UI", "Cascadia Mono", monospace;
+      font-size: 12px;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
     button {
       cursor: pointer;
       background: #e7efe9;
@@ -203,7 +266,7 @@
     <h1>C33 LCDC Preview</h1>
     <div id="status">Waiting</div>
   </header>
-  <main>
+  <main id="app" tabindex="0">
     <section class="viewport">
       <div class="screen-wrap">
         <img id="screen" src="stage/live_lcdc.bmp" alt="LCDC framebuffer preview">
@@ -233,11 +296,32 @@
         <dd id="steps">-</dd>
         <dt>Unknown</dt>
         <dd id="unknown">-</dd>
+        <dt>Touch</dt>
+        <dd id="touch">-</dd>
+        <dt>Cal</dt>
+        <dd id="calibration">-</dd>
         <dt>LCDC</dt>
         <dd id="lcdc">-</dd>
         <dt>VRAM</dt>
         <dd id="vram">-</dd>
       </dl>
+      <div class="keys">
+        <div>Input</div>
+        <div class="key-grid">
+          <div class="key" data-key="ArrowUp">Up</div>
+          <div class="key" data-key="ArrowDown">Down</div>
+          <div class="key" data-key="ArrowLeft">Left</div>
+          <div class="key" data-key="ArrowRight">Right</div>
+          <div class="key" data-key="ShiftLeft">Shift</div>
+          <div class="key" data-key="Enter">Enter</div>
+          <div class="key" data-key="Escape">Esc</div>
+        </div>
+        <div id="inputState" class="input-state">keys: -</div>
+      </div>
+      <div class="uart-log">
+        <div>UART GBK</div>
+        <pre id="uartText">-</pre>
+      </div>
       <div class="row">
         <button id="pauseButton" type="button">Pause</button>
         <button id="refreshButton" type="button">Refresh</button>
@@ -246,6 +330,7 @@
   </main>
   <script>
     const screen = document.getElementById("screen");
+    const app = document.getElementById("app");
     const status = document.getElementById("status");
     const imagePath = document.getElementById("imagePath");
     const statusPath = document.getElementById("statusPath");
@@ -257,12 +342,49 @@
     const cycles = document.getElementById("cycles");
     const steps = document.getElementById("steps");
     const unknown = document.getElementById("unknown");
+    const touch = document.getElementById("touch");
+    const calibration = document.getElementById("calibration");
     const lcdc = document.getElementById("lcdc");
     const vram = document.getElementById("vram");
+    const keyNodes = Array.from(document.querySelectorAll(".key"));
+    const inputState = document.getElementById("inputState");
+    const uartText = document.getElementById("uartText");
 
     let paused = false;
     let timer = 0;
     let statusScript = null;
+    let inputTimer = 0;
+    let penReleaseTimer = 0;
+    let screenWidth = 160;
+    let screenHeight = 240;
+    const penReleaseDelayMs = 12000;
+    const pen = { down: false, x: 0, y: 0 };
+    const pressed = new Set();
+    const releaseTimers = new Map();
+    const keyReleaseDelayMs = 1200;
+    const keyMap = new Map([
+      ["ArrowUp", "7:3"],
+      ["KeyW", "7:3"],
+      ["Numpad8", "7:3"],
+      ["ArrowDown", "7:4"],
+      ["KeyS", "7:4"],
+      ["Numpad2", "7:4"],
+      ["ArrowLeft", "7:5"],
+      ["KeyA", "7:5"],
+      ["Numpad4", "7:5"],
+      ["ArrowRight", "7:6"],
+      ["KeyD", "7:6"],
+      ["Numpad6", "7:6"],
+      ["ShiftLeft", "0:7"],
+      ["ShiftRight", "0:7"],
+      ["ControlLeft", "0:7"],
+      ["ControlRight", "0:7"],
+      ["KeyZ", "0:7"],
+      ["Enter", "1:6"],
+      ["Space", "1:6"],
+      ["KeyX", "1:6"],
+      ["Escape", "0:6"]
+    ]);
 
     function withTimestamp(path) {
       const separator = path.includes("?") ? "&" : "?";
@@ -282,6 +404,7 @@
     function refresh() {
       screen.src = withTimestamp(imagePath.value);
       refreshStatus();
+      refreshUart();
     }
 
     function setText(node, value) {
@@ -290,6 +413,20 @@
 
     function formatNumber(value) {
       return Number(value || 0).toLocaleString();
+    }
+
+    function applyScreenSize(width, height) {
+      if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+        return;
+      }
+      screenWidth = Math.round(width);
+      screenHeight = Math.round(height);
+      screen.parentElement.style.aspectRatio = `${width} / ${height}`;
+      if (height > width) {
+        screen.parentElement.style.width = `min(100%, calc((100vh - 92px) * ${width} / ${height}))`;
+      } else {
+        screen.parentElement.style.width = `min(100%, calc(100vh * ${width} / ${height} - 92px))`;
+      }
     }
 
     function applyStatus(data) {
@@ -302,7 +439,13 @@
       setText(cycles, formatNumber(data.cycles));
       setText(steps, formatNumber(data.executedSteps));
       setText(unknown, formatNumber(data.unknownAccesses));
+      if (data.touch) {
+        setText(touch, `status=${data.touch.status} adc=${data.touch.adcX},${data.touch.adcY} log=${data.touch.logX},${data.touch.logY}`);
+        const target = data.touch.targetX || data.touch.targetY ? ` (${data.touch.targetX},${data.touch.targetY})` : "";
+        setText(calibration, `${data.touch.calibrationHint || "-"}${target}`);
+      }
       if (data.lcdc) {
+        applyScreenSize(Number(data.lcdc.width), Number(data.lcdc.height));
         setText(lcdc, `${data.lcdc.width}x${data.lcdc.height} ${data.lcdc.bpp}bpp mode0=${data.lcdc.mode0} mode1=${data.lcdc.mode1}`);
         setText(vram, `${data.lcdc.source} + ${data.lcdc.sourceOffset}`);
       }
@@ -322,15 +465,178 @@
       document.head.appendChild(statusScript);
     }
 
+    function decodeEscapedGbk(text) {
+      const bytes = [];
+      for (let i = 0; i < text.length; i += 1) {
+        if (text[i] === "\\" && text[i + 1] === "x" && i + 3 < text.length) {
+          const value = Number.parseInt(text.slice(i + 2, i + 4), 16);
+          if (Number.isFinite(value)) {
+            bytes.push(value & 0xff);
+            i += 3;
+            continue;
+          }
+        }
+        const code = text.charCodeAt(i);
+        bytes.push(code <= 0xff ? code : 0x3f);
+      }
+      try {
+        return new TextDecoder("gb18030").decode(new Uint8Array(bytes));
+      } catch {
+        return new TextDecoder("utf-8").decode(new Uint8Array(bytes));
+      }
+    }
+
+    function refreshUart() {
+      fetch(withTimestamp("stage/uart.log"), { cache: "no-store" })
+        .then(response => response.ok ? response.text() : "")
+        .then(text => {
+          const decoded = decodeEscapedGbk(text);
+          const lines = decoded.trimEnd().split(/\r?\n/);
+          uartText.textContent = lines.slice(-12).join("\n") || "-";
+          uartText.scrollTop = uartText.scrollHeight;
+        })
+        .catch(() => {
+          uartText.textContent = "-";
+        });
+    }
+
+    function matrixText() {
+      return Array.from(new Set(Array.from(pressed, code => keyMap.get(code)).filter(Boolean))).join(" ");
+    }
+
+    function updateKeyUi() {
+      for (const node of keyNodes) {
+        const code = node.dataset.key;
+        const matrix = keyMap.get(code);
+        const down = Array.from(pressed).some(active => keyMap.get(active) === matrix);
+        node.classList.toggle("down", down);
+      }
+      const penText = pen.down ? ` pen: ${pen.x},${pen.y}` : "";
+      inputState.textContent = `keys: ${matrixText() || "-"}${penText}`;
+    }
+
+    function inputBody() {
+      const parts = [];
+      const keys = matrixText();
+      if (keys) {
+        parts.push(keys);
+      }
+      parts.push(`pen:${pen.down ? "down" : "up"}:${pen.x}:${pen.y}:${screenWidth}:${screenHeight}`);
+      return parts.join(" ");
+    }
+
+    function sendInput(immediate = false) {
+      clearTimeout(inputTimer);
+      const write = () => {
+        fetch("/input", {
+          method: "POST",
+          headers: { "Content-Type": "text/plain" },
+          body: inputBody(),
+          keepalive: true
+        }).catch(() => {});
+      };
+      if (immediate) {
+        write();
+      } else {
+        inputTimer = setTimeout(write, 12);
+      }
+    }
+
+    function handleKey(event, isDown) {
+      if (!keyMap.has(event.code)) {
+        return;
+      }
+      event.preventDefault();
+      if (isDown) {
+        clearTimeout(releaseTimers.get(event.code));
+        releaseTimers.delete(event.code);
+        pressed.add(event.code);
+        updateKeyUi();
+        sendInput(true);
+      } else {
+        clearTimeout(releaseTimers.get(event.code));
+        releaseTimers.set(event.code, setTimeout(() => {
+          pressed.delete(event.code);
+          releaseTimers.delete(event.code);
+          updateKeyUi();
+          sendInput(true);
+        }, keyReleaseDelayMs));
+      }
+    }
+
+    function pressCode(code) {
+      clearTimeout(releaseTimers.get(code));
+      releaseTimers.delete(code);
+      pressed.add(code);
+      updateKeyUi();
+      sendInput(true);
+      app.focus();
+    }
+
+    function releaseCode(code) {
+      clearTimeout(releaseTimers.get(code));
+      pressed.delete(code);
+      releaseTimers.delete(code);
+      updateKeyUi();
+      sendInput(true);
+      app.focus();
+    }
+
+    function updatePenFromEvent(event, isDown, delayedRelease = false) {
+      const rect = screen.getBoundingClientRect();
+      const x = Math.max(0, Math.min(screenWidth - 1, Math.floor((event.clientX - rect.left) * screenWidth / rect.width)));
+      const y = Math.max(0, Math.min(screenHeight - 1, Math.floor((event.clientY - rect.top) * screenHeight / rect.height)));
+      clearTimeout(penReleaseTimer);
+      pen.x = x;
+      pen.y = y;
+      if (!isDown && delayedRelease) {
+        updateKeyUi();
+        penReleaseTimer = setTimeout(() => {
+          pen.down = false;
+          updateKeyUi();
+          sendInput(true);
+        }, penReleaseDelayMs);
+        return;
+      }
+      pen.down = isDown;
+      updateKeyUi();
+      sendInput(true);
+      app.focus();
+    }
+
     screen.addEventListener("load", () => {
       if (screen.naturalWidth > 0 && screen.naturalHeight > 0) {
-        screen.parentElement.style.aspectRatio = `${screen.naturalWidth} / ${screen.naturalHeight}`;
+        applyScreenSize(screen.naturalWidth, screen.naturalHeight);
       }
       status.textContent = `Updated ${new Date().toLocaleTimeString()}`;
     });
 
     screen.addEventListener("error", () => {
       status.textContent = "Waiting";
+    });
+
+    screen.addEventListener("pointerdown", event => {
+      event.preventDefault();
+      screen.setPointerCapture(event.pointerId);
+      updatePenFromEvent(event, true);
+    });
+
+    screen.addEventListener("pointermove", event => {
+      if (!pen.down || event.buttons === 0) {
+        return;
+      }
+      event.preventDefault();
+      updatePenFromEvent(event, true);
+    });
+
+    screen.addEventListener("pointerup", event => {
+      event.preventDefault();
+      updatePenFromEvent(event, false, true);
+    });
+
+    screen.addEventListener("pointercancel", event => {
+      event.preventDefault();
+      updatePenFromEvent(event, false);
     });
 
     pauseButton.addEventListener("click", () => {
@@ -357,9 +663,43 @@
     imagePath.addEventListener("change", refresh);
     statusPath.addEventListener("change", refresh);
     refreshMs.addEventListener("change", setTimer);
+    window.addEventListener("keydown", event => handleKey(event, true), true);
+    window.addEventListener("keyup", event => handleKey(event, false), true);
+    for (const node of keyNodes) {
+      const code = node.dataset.key;
+      node.addEventListener("pointerdown", event => {
+        event.preventDefault();
+        node.setPointerCapture(event.pointerId);
+        pressCode(code);
+      });
+      node.addEventListener("pointerup", event => {
+        event.preventDefault();
+        releaseCode(code);
+      });
+      node.addEventListener("pointercancel", () => releaseCode(code));
+      node.addEventListener("pointerleave", event => {
+        if (event.buttons) {
+          releaseCode(code);
+        }
+      });
+    }
+    window.addEventListener("blur", () => {
+      for (const timerId of releaseTimers.values()) {
+        clearTimeout(timerId);
+      }
+      releaseTimers.clear();
+      pressed.clear();
+      clearTimeout(penReleaseTimer);
+      pen.down = false;
+      updateKeyUi();
+      sendInput(true);
+    });
 
     setTimer();
+    updateKeyUi();
+    sendInput(true);
     refresh();
+    app.focus();
   </script>
 </body>
 </html>

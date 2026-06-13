@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <cstring>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
@@ -24,6 +26,11 @@ namespace {
 struct MemoryDumpRequest {
   std::uint32_t address = 0;
   std::uint32_t length = 0;
+};
+
+struct BinaryMemoryDumpRequest {
+  MemoryDumpRequest memory;
+  std::string path;
 };
 
 struct AddressRange {
@@ -60,9 +67,19 @@ struct LiveStatusRequest {
   std::uint32_t interval = 0;
 };
 
+struct LiveInputRequest {
+  std::string path;
+  std::uint32_t interval = 0;
+};
+
 struct MatrixKeyRequest {
   std::uint8_t row = 0;
   std::uint8_t column = 0;
+};
+
+struct StopPcHitRequest {
+  std::uint32_t pc = 0;
+  std::uint64_t count = 1;
 };
 
 constexpr std::array<std::uint8_t, 64> kDream9288TKeyCodes = {
@@ -85,6 +102,7 @@ struct Options {
   std::vector<NandBootLoadRequest> nand_raw_boot_loads;
   std::vector<VramImageDumpRequest> vram_image_dumps;
   std::uint32_t entry = 0;
+  std::uint32_t ttbr = 0;
   std::uint32_t ram_size = c33::Bus::kRamSize;
   std::uint32_t sdram_size = 0;
   std::uint32_t max_unknown_accesses = 0;
@@ -94,9 +112,12 @@ struct Options {
   std::uint32_t matrix_key_release_steps = 0;
   std::uint32_t pc_outside_after_hit = 0;
   std::uint32_t pc_inside_after_hit = 0;
+  std::uint32_t force_lcdc_screen_start = 0;
   std::uint64_t steps = 1000;
   LiveStatusRequest live_status;
+  LiveInputRequest live_input;
   bool has_entry = false;
+  bool has_ttbr = false;
   bool has_sdram_size = false;
   bool has_max_unknown_accesses = false;
   bool has_pc_outside_range = false;
@@ -115,12 +136,21 @@ struct Options {
   bool compress_wait_skip_steps = false;
   bool force_gui_timer = false;
   bool force_gui_paint = false;
+  bool force_lcdc_240x160_2bpp = false;
+  bool force_lcdc_160x240_2bpp = false;
+  bool has_force_lcdc_screen_start = false;
+  bool bootloader_lcdc_240x160_2bpp = false;
+  bool force_dt2_tp_calibration_ok = false;
+  bool force_d300_tp_calibration_ok = false;
   std::vector<MemoryDumpRequest> memory_dumps;
+  std::vector<BinaryMemoryDumpRequest> binary_memory_dumps;
   std::vector<MemoryDumpRequest> memory_watches;
   std::vector<MatrixKeyRequest> matrix_keys;
   std::vector<std::uint32_t> stop_pcs;
+  std::vector<StopPcHitRequest> stop_pc_hits;
   std::vector<std::uint32_t> printf_hook_pcs;
   std::string debug_output_path;
+  std::string uart_log_path;
   AddressRange pc_outside_range;
   AddressRange pc_inside_range;
 };
@@ -217,13 +247,13 @@ struct ByteFillSkipResult {
 
 void usage() {
   std::cerr << "usage: c33emu [--steps N] [--trace] [--trace-tail N] [--coverage] [--state-json]\n"
-               "              [--dump-mem ADDR:LEN]\n"
+               "              [--dump-mem ADDR:LEN] [--dump-bin ADDR:LEN FILE]\n"
                "              [--ram-size N] [--sdram-size N] [--max-unknown-accesses N]\n"
-               "              [--stop-on-unknown-access] [--stop-on-pc ADDR]\n"
+                "              [--stop-on-unknown-access] [--stop-on-pc ADDR] [--stop-on-pc-hit ADDR COUNT]\n"
                "              [--stop-on-pc-outside ADDR:LEN] [--stop-on-pc-outside-after ADDR]\n"
                "              [--stop-on-pc-inside ADDR:LEN] [--stop-on-pc-inside-after ADDR]\n"
                "              [--watch-mem ADDR:LEN]\n"
-               "              [--entry ADDR]\n"
+               "              [--entry ADDR] [--ttbr ADDR]\n"
                "              [--load-elf FILE]\n"
                "              [--load-ram-slice ADDR FILE OFFSET LENGTH]\n"
                "              [--load-nand-boot-page ADDR FILE PAGE]\n"
@@ -233,12 +263,16 @@ void usage() {
                "              [--dump-lcdc-bmp FILE WIDTH HEIGHT] (use 0 0 for LCDC size)\n"
                "              [--live-lcdc-bmp FILE WIDTH HEIGHT INTERVAL_STEPS] (use 0 0 for LCDC size)\n"
                "              [--live-status-js FILE INTERVAL_STEPS]\n"
+               "              [--live-input-file FILE INTERVAL_STEPS]\n"
                "              [--force-gui-timer] [--force-gui-paint]\n"
                "              [--run-peripherals] [--peripheral-quantum CYCLES] [--wake-key1-on-halt]\n"
-               "              [--wake-key1-release-steps STEPS] [--wake-key1-repeat]\n"
-               "              [--fast-forward-delay-loops] [--skip-wait-loops] [--compress-wait-skip-steps]\n"
-               "              [--matrix-key ROW:COL] [--matrix-key-code CODE] [--matrix-key-release-steps STEPS]\n"
-               "              [--hook-printf ADDR] [--debug-output FILE]\n"
+              "              [--wake-key1-release-steps STEPS] [--wake-key1-repeat]\n"
+              "              [--fast-forward-delay-loops] [--skip-wait-loops] [--compress-wait-skip-steps]\n"
+              "              [--force-lcdc-240x160-2bpp] [--force-lcdc-160x240-2bpp]\n"
+              "              [--force-lcdc-screen-start VALUE]\n"
+              "              [--bootloader-lcdc-240x160-2bpp]\n"
+              "              [--matrix-key ROW:COL] [--matrix-key-code CODE] [--matrix-key-release-steps STEPS]\n"
+               "              [--hook-printf ADDR] [--debug-output FILE] [--uart-log FILE]\n"
                "              [--load-nand-raw-boot ADDR FILE PAGE] [--nand-dump FILE] [rom.bin]\n";
 }
 
@@ -353,6 +387,19 @@ bool parse_args(int argc, char **argv, Options &options) {
       options.skip_wait_loops = true;
     } else if (arg == "--compress-wait-skip-steps") {
       options.compress_wait_skip_steps = true;
+    } else if (arg == "--force-lcdc-240x160-2bpp") {
+      options.force_lcdc_240x160_2bpp = true;
+    } else if (arg == "--force-lcdc-160x240-2bpp") {
+      options.force_lcdc_160x240_2bpp = true;
+    } else if (arg == "--force-lcdc-screen-start") {
+      if (++i >= argc || !parse_u32(argv[i], options.force_lcdc_screen_start) ||
+          options.force_lcdc_screen_start > 0xffffu) {
+        return false;
+      }
+      options.has_force_lcdc_screen_start = true;
+    } else if (arg == "--bootloader-lcdc-240x160-2bpp") {
+      options.bootloader_lcdc_240x160_2bpp = true;
+      options.force_lcdc_240x160_2bpp = true;
     } else if (arg == "--wake-key1-release-steps") {
       if (++i >= argc || !parse_u32(argv[i], options.wake_key1_release_steps)) {
         return false;
@@ -381,6 +428,16 @@ bool parse_args(int argc, char **argv, Options &options) {
         return false;
       }
       options.stop_pcs.push_back(pc & 0x0ffffffeu);
+    } else if (arg == "--stop-on-pc-hit") {
+      StopPcHitRequest request;
+      if (++i >= argc || !parse_u32(argv[i], request.pc)) {
+        return false;
+      }
+      if (++i >= argc || !parse_u64(argv[i], request.count) || request.count == 0) {
+        return false;
+      }
+      request.pc &= 0x0ffffffeu;
+      options.stop_pc_hits.push_back(request);
     } else if (arg == "--hook-printf") {
       std::uint32_t pc = 0;
       if (++i >= argc || !parse_u32(argv[i], pc)) {
@@ -392,6 +449,11 @@ bool parse_args(int argc, char **argv, Options &options) {
         return false;
       }
       options.debug_output_path = argv[i];
+    } else if (arg == "--uart-log") {
+      if (++i >= argc) {
+        return false;
+      }
+      options.uart_log_path = argv[i];
     } else if (arg == "--stop-on-pc-outside") {
       if (++i >= argc || !parse_address_range(argv[i], options.pc_outside_range)) {
         return false;
@@ -423,6 +485,16 @@ bool parse_args(int argc, char **argv, Options &options) {
         return false;
       }
       options.memory_dumps.push_back(dump);
+    } else if (arg == "--dump-bin") {
+      if (i + 2 >= argc) {
+        return false;
+      }
+      BinaryMemoryDumpRequest dump;
+      if (!parse_memory_dump(argv[++i], dump.memory)) {
+        return false;
+      }
+      dump.path = argv[++i];
+      options.binary_memory_dumps.push_back(std::move(dump));
     } else if (arg == "--watch-mem") {
       if (++i >= argc) {
         return false;
@@ -441,6 +513,11 @@ bool parse_args(int argc, char **argv, Options &options) {
         return false;
       }
       options.has_entry = true;
+    } else if (arg == "--ttbr") {
+      if (++i >= argc || !parse_u32(argv[i], options.ttbr)) {
+        return false;
+      }
+      options.has_ttbr = true;
     } else if (arg == "--load-elf") {
       if (++i >= argc) {
         return false;
@@ -562,6 +639,18 @@ bool parse_args(int argc, char **argv, Options &options) {
       if (!parse_u32(argv[++i], options.live_status.interval) || options.live_status.interval == 0) {
         return false;
       }
+    } else if (arg == "--live-input-file") {
+      if (i + 2 >= argc) {
+        return false;
+      }
+      options.live_input.path = argv[++i];
+      if (!parse_u32(argv[++i], options.live_input.interval) || options.live_input.interval == 0) {
+        return false;
+      }
+    } else if (arg == "--force-dt2-tp-calibration-ok") {
+      options.force_dt2_tp_calibration_ok = true;
+    } else if (arg == "--force-d300-tp-calibration-ok") {
+      options.force_d300_tp_calibration_ok = true;
     } else if (arg == "--help" || arg == "-h") {
       return false;
     } else if (options.rom_path.empty()) {
@@ -578,7 +667,8 @@ bool parse_args(int argc, char **argv, Options &options) {
   }
   return !options.rom_path.empty() || !options.elf_path.empty() || !options.ram_loads.empty() ||
          !options.nand_boot_loads.empty() || !options.nand_raw_boot_loads.empty() ||
-         !options.vram_image_dumps.empty() || !options.live_status.path.empty();
+         !options.vram_image_dumps.empty() || !options.live_status.path.empty() ||
+         !options.live_input.path.empty();
 }
 
 void dump_state(const c33::CpuState &state) {
@@ -759,7 +849,138 @@ bool should_stop_on_pc(std::uint32_t pc, const std::vector<std::uint32_t> &stop_
   return std::find(stop_pcs.begin(), stop_pcs.end(), pc) != stop_pcs.end();
 }
 
+bool should_stop_on_pc_hit(std::uint32_t pc, const std::vector<StopPcHitRequest> &stop_pc_hits,
+                           std::map<std::uint32_t, std::uint64_t> &hit_counts) {
+  bool matched = false;
+  std::uint64_t target = 0;
+  for (const auto &request : stop_pc_hits) {
+    if (request.pc != pc) {
+      continue;
+    }
+    matched = true;
+    target = target == 0 ? request.count : std::min(target, request.count);
+  }
+  if (!matched) {
+    return false;
+  }
+  const auto hits = ++hit_counts[pc];
+  return hits >= target;
+}
+
 void format_hex32(std::ostream &out, std::uint32_t value);
+
+void apply_live_input_file(c33::Bus &bus, const LiveInputRequest &request) {
+  if (request.path.empty()) {
+    return;
+  }
+
+  for (std::uint8_t row = 0; row < 8u; ++row) {
+    for (std::uint8_t column = 0; column < 8u; ++column) {
+      bus.set_key_matrix(row, column, false);
+    }
+  }
+
+  std::ifstream file(request.path, std::ios::in | std::ios::binary);
+  if (!file) {
+    return;
+  }
+
+  std::string token;
+  while (file >> token) {
+    if (token.rfind("pen:", 0) == 0) {
+      const auto first = token.find(':', 4);
+      const auto second = first == std::string::npos ? std::string::npos : token.find(':', first + 1);
+      const auto third = second == std::string::npos ? std::string::npos : token.find(':', second + 1);
+      if (first == std::string::npos || second == std::string::npos) {
+        continue;
+      }
+      std::uint32_t x = 0;
+      std::uint32_t y = 0;
+      std::uint32_t width = 160;
+      std::uint32_t height = 240;
+      const auto down_text = token.substr(4, first - 4);
+      if (!parse_u32(token.substr(first + 1, second - first - 1), x)) {
+        continue;
+      }
+      if (third == std::string::npos) {
+        if (!parse_u32(token.substr(second + 1), y)) {
+          continue;
+        }
+      } else {
+        const auto fourth = token.find(':', third + 1);
+        if (!parse_u32(token.substr(second + 1, third - second - 1), y)) {
+          continue;
+        }
+        if (fourth == std::string::npos) {
+          if (!parse_u32(token.substr(third + 1), width)) {
+            continue;
+          }
+        } else {
+          if (!parse_u32(token.substr(third + 1, fourth - third - 1), width) ||
+              !parse_u32(token.substr(fourth + 1), height)) {
+            continue;
+          }
+        }
+      }
+      width = std::max<std::uint32_t>(width, 1u);
+      height = std::max<std::uint32_t>(height, 1u);
+      bus.set_pen_input(down_text == "down" || down_text == "1",
+                        static_cast<std::uint16_t>(std::min<std::uint32_t>(x, 0xffffu)),
+                        static_cast<std::uint16_t>(std::min<std::uint32_t>(y, 0xffffu)),
+                        static_cast<std::uint16_t>(std::min<std::uint32_t>(width, 0xffffu)),
+                        static_cast<std::uint16_t>(std::min<std::uint32_t>(height, 0xffffu)));
+      continue;
+    }
+
+    const auto colon = token.find(':');
+    if (colon == std::string::npos) {
+      continue;
+    }
+    std::uint32_t row = 0;
+    std::uint32_t column = 0;
+    if (!parse_u32(token.substr(0, colon), row) || !parse_u32(token.substr(colon + 1), column)) {
+      continue;
+    }
+    if (row < 8u && column < 8u) {
+      bus.set_key_matrix(static_cast<std::uint8_t>(row), static_cast<std::uint8_t>(column), true);
+    }
+  }
+}
+
+std::uint32_t float_bits(float value) {
+  std::uint32_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  return bits;
+}
+
+void seed_d300_tp_calibration(c33::Bus &bus) {
+  static constexpr std::uint32_t kGCalibratePoint = 0x0001e174u;
+  static constexpr std::uint32_t kGfStepX = 0x0001e178u;
+  static constexpr std::uint32_t kGfStepY = 0x0001e17cu;
+  static constexpr std::uint32_t kTpCtl = 0x0006c3f8u;
+  static constexpr std::uint16_t kCenterAdcX = 0x0fe8u;
+  static constexpr std::uint16_t kCenterAdcY = 0x1018u;
+  static constexpr float kStepX = 56.0f;
+  static constexpr float kStepY = 34.5f;
+
+  bus.write16(kGCalibratePoint, kCenterAdcX);
+  bus.write16(kGCalibratePoint + 2u, kCenterAdcY);
+  bus.write32(kGfStepX, float_bits(kStepX));
+  bus.write32(kGfStepY, float_bits(kStepY));
+
+  bus.write8(kTpCtl, 0x02u);
+  bus.write8(kTpCtl + 1u, 0x00u);
+  bus.write16(kTpCtl + 2u, kCenterAdcX);
+  bus.write16(kTpCtl + 4u, kCenterAdcY);
+  bus.write16(kTpCtl + 6u, 80u);
+  bus.write16(kTpCtl + 8u, 120u);
+  bus.write32(kTpCtl + 12u, float_bits(kStepX));
+  bus.write32(kTpCtl + 16u, float_bits(kStepY));
+  bus.write16(kTpCtl + 20u, 0x0338u);
+  bus.write16(kTpCtl + 22u, 0x0308u);
+  bus.write16(kTpCtl + 24u, 0x1f43u);
+  bus.write16(kTpCtl + 26u, 0x1cf0u);
+}
 
 bool has_pending_external_interrupt(const c33::CpuState &state) {
   for (bool pending : state.external_interrupt.pending) {
@@ -1102,6 +1323,48 @@ bool try_skip_register_decrement_delay_loop(c33::Cpu &cpu, c33::Bus &bus,
     return finish(pc, 2u + static_cast<std::uint64_t>(initial) * 3u, pc + 4u);
   }
 
+  if (bus.fetch16(pc) == 0x6807u && bus.fetch16(pc + 2u) == 0x1bffu &&
+      bus.fetch16(pc + 4u) == 0x6417u) {
+    const auto initial = state.r[7];
+    if (initial > 0x01000000u) {
+      return false;
+    }
+
+    skip_result.pc = pc;
+    skip_result.initial = initial;
+    skip_result.iterations = static_cast<std::uint64_t>(initial) + 1u;
+    skip_result.instructions = skip_result.iterations * 3u;
+
+    state.r[7] = 0xffffffffu;
+    state.psr.set_nzvc_sub(0, 1, static_cast<std::uint64_t>(0) - 1u);
+    state.pc = (pc + 6u) & 0x0ffffffeu;
+    state.cycles += skip_result.instructions;
+    state.ext.clear();
+    state.delay.clear();
+    return true;
+  }
+
+  if (bus.fetch16(pc) == 0x6806u && bus.fetch16(pc + 2u) == 0x09ffu &&
+      bus.fetch16(pc + 4u) == 0x6416u) {
+    const auto initial = state.r[6];
+    if (initial > 0x01000000u) {
+      return false;
+    }
+
+    skip_result.pc = pc;
+    skip_result.initial = initial;
+    skip_result.iterations = static_cast<std::uint64_t>(initial) + 1u;
+    skip_result.instructions = skip_result.iterations * 3u;
+
+    state.r[6] = 0xffffffffu;
+    state.psr.set_nzvc_sub(0, 1, static_cast<std::uint64_t>(0) - 1u);
+    state.pc = (pc + 6u) & 0x0ffffffeu;
+    state.cycles += skip_result.instructions;
+    state.ext.clear();
+    state.delay.clear();
+    return true;
+  }
+
   return false;
 }
 
@@ -1218,6 +1481,43 @@ bool try_skip_byte_copy_loop(c33::Cpu &cpu, c33::Bus &bus, ByteCopySkipResult &s
   }
 
   const auto pc = state.pc;
+  if (bus.fetch16(pc) == 0x6808u && bus.fetch16(pc + 2u) == 0x1805u &&
+      bus.fetch16(pc + 4u) == 0x257au && bus.fetch16(pc + 6u) == 0x356au &&
+      bus.fetch16(pc + 8u) == 0x6418u && bus.fetch16(pc + 10u) == 0x1efbu) {
+    const auto bytes = state.r[8];
+    if (bytes > 16u * 1024u * 1024u) {
+      return false;
+    }
+
+    auto source = state.r[7] & 0x0fffffffu;
+    auto destination = state.r[6] & 0x0fffffffu;
+    skip_result.pc = pc;
+    skip_result.source = source;
+    skip_result.destination = destination;
+    skip_result.bytes = bytes;
+    skip_result.instructions = 2u + static_cast<std::uint64_t>(bytes) * 4u;
+
+    for (std::uint32_t i = 0; i < bytes; ++i) {
+      const auto value = bus.read8(source);
+      bus.write8(destination, value);
+      state.r[10] = value;
+      source = (source + 1u) & 0x0fffffffu;
+      destination = (destination + 1u) & 0x0fffffffu;
+    }
+
+    skip_result.final_source = source;
+    skip_result.final_destination = destination;
+    state.r[6] = destination;
+    state.r[7] = source;
+    state.r[8] = 0;
+    state.psr.set_nzvc_sub(0, 0, 0);
+    state.pc = (pc + 12u) & 0x0ffffffeu;
+    state.cycles += skip_result.instructions;
+    state.ext.clear();
+    state.delay.clear();
+    return true;
+  }
+
   static constexpr std::array<std::uint16_t, 4> kPattern{
       0x217au, // ld.b %r10,[%r7]+
       0x356au, // ld.b [%r6]+,%r10
@@ -1958,9 +2258,20 @@ bool read_entire_file(const std::string &path, std::vector<std::uint8_t> &bytes,
 }
 
 bool copy_bytes_to_ram(c33::Bus &bus, std::uint32_t address, const std::vector<std::uint8_t> &bytes, std::string &error) {
+  if (address >= c33::Bus::kExternalSdramBase) {
+    const auto relative = static_cast<unsigned long long>(address - c33::Bus::kExternalSdramBase);
+    if (relative > bus.sdram().size() ||
+        bytes.size() > bus.sdram().size() - static_cast<std::size_t>(relative)) {
+      error = "RAM load does not fit in configured SDRAM";
+      return false;
+    }
+
+    std::copy(bytes.begin(), bytes.end(), bus.sdram().begin() + static_cast<std::ptrdiff_t>(relative));
+    return true;
+  }
+
   const auto relative = static_cast<unsigned long long>(address - c33::Bus::kRamBase);
-  if (address < c33::Bus::kRamBase || relative > bus.ram().size() ||
-      bytes.size() > bus.ram().size() - static_cast<std::size_t>(relative)) {
+  if (relative > bus.ram().size() || bytes.size() > bus.ram().size() - static_cast<std::size_t>(relative)) {
     error = "RAM load does not fit in configured RAM";
     return false;
   }
@@ -2043,6 +2354,33 @@ std::string hex_string(std::uint32_t value, unsigned width) {
   return buffer;
 }
 
+void force_lcdc_2bpp(c33::Bus &bus, std::uint16_t width, std::uint16_t height) {
+  static constexpr std::uint32_t kLcdcFrameInterruptHigh = 0x00380011u;
+  static constexpr std::uint32_t kLcdcHorizontalPanelSize = 0x00380042u;
+  static constexpr std::uint32_t kLcdcVerticalPanelSize = 0x0038004cu;
+  static constexpr std::uint32_t kLcdcMode0 = 0x00380200u;
+  static constexpr std::uint32_t kLcdcMode1 = 0x00380202u;
+
+  bus.write8(kLcdcFrameInterruptHigh, static_cast<std::uint8_t>(bus.read8(kLcdcFrameInterruptHigh) & ~0x80u));
+  bus.write16(kLcdcHorizontalPanelSize, static_cast<std::uint16_t>((width / 8u) - 1u));
+  bus.write16(kLcdcVerticalPanelSize, static_cast<std::uint16_t>(height - 1u));
+  bus.write16(kLcdcMode0, 0x0011u); // 2bpp, LUT-pass for direct grayscale preview.
+  bus.write16(kLcdcMode1, static_cast<std::uint16_t>(bus.read16(kLcdcMode1) & ~0x0100u)); // display not blanked.
+}
+
+void force_configured_lcdc(c33::Bus &bus, const Options &options) {
+  static constexpr std::uint32_t kLcdcScreenStart = 0x00380210u;
+
+  if (options.force_lcdc_160x240_2bpp) {
+    force_lcdc_2bpp(bus, 160u, 240u);
+  } else if (options.force_lcdc_240x160_2bpp) {
+    force_lcdc_2bpp(bus, 240u, 160u);
+  }
+  if (options.has_force_lcdc_screen_start) {
+    bus.write16(kLcdcScreenStart, static_cast<std::uint16_t>(options.force_lcdc_screen_start));
+  }
+}
+
 bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64_t executed_steps,
                           const LiveStatusRequest &request, std::string &error) {
   static constexpr std::uint32_t kLcdcHorizontalPanelSize = 0x00380042u;
@@ -2056,6 +2394,14 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
   const auto mode0 = bus.read16(kLcdcMode0);
   const auto mode1 = bus.read16(kLcdcMode1);
   const auto screen_start = bus.read16(kLcdcScreenStart);
+  const auto int_flags0 = bus.read16(0x00040280u);
+  const auto int_flags1 = bus.read16(0x00040282u);
+  const auto int_flags2 = bus.read16(0x00040284u);
+  const auto int_flags3 = bus.read16(0x00040286u);
+  const auto int_flags4 = bus.read16(0x00040288u);
+  const auto int_flags5 = bus.read16(0x000402a8u);
+  const auto lcdc_irq_high = bus.read8(0x00380011u);
+  const auto lcdc_status_high = bus.read8(0x00380015u);
   const auto bpp_bits = static_cast<std::uint32_t>(mode0 & 0x0007u);
   std::uint32_t bpp = 0;
   switch (bpp_bits) {
@@ -2088,6 +2434,42 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
   const auto saddr = static_cast<std::uint32_t>(screen_start & 0x7fffu);
   const auto source_offset = external_vram ? saddr * 32u : saddr * 2u;
   const char *status = state.faulted ? "faulted" : (state.halted ? "halted" : "running");
+  static constexpr std::uint32_t kD300TpCtl = 0x0006c3f8u;
+  const auto tp_stage = bus.read8(kD300TpCtl);
+  const auto tp_status = bus.read8(kD300TpCtl + 1u);
+  const auto tp_adc_x = bus.read16(kD300TpCtl + 2u);
+  const auto tp_adc_y = bus.read16(kD300TpCtl + 4u);
+  const auto tp_log_x = bus.read16(kD300TpCtl + 6u);
+  const auto tp_log_y = bus.read16(kD300TpCtl + 8u);
+  const auto tp_ul_x = bus.read16(kD300TpCtl + 20u);
+  const auto tp_ul_y = bus.read16(kD300TpCtl + 22u);
+  const auto tp_br_x = bus.read16(kD300TpCtl + 24u);
+  const auto tp_br_y = bus.read16(kD300TpCtl + 26u);
+  const auto ad_result = bus.read16(0x00040240u) & 0x03ffu;
+  const auto ad_select = bus.read8(0x00040243u);
+  const auto ad_enable = bus.read8(0x00040244u);
+  const auto ad_complete = bus.read8(0x00040246u);
+  std::array<std::uint16_t, 8> ad_channels{};
+  for (std::uint32_t channel = 0; channel < ad_channels.size(); ++channel) {
+    ad_channels[channel] = bus.read16(0x00040248u + channel * 2u) & 0x03ffu;
+  }
+  static constexpr std::uint32_t kSysDataAddress = 0x00003ff8u;
+  const auto save_low_power_force = bus.read8(kSysDataAddress - 6u);
+  const auto save_low_power_normal = bus.read8(kSysDataAddress - 5u);
+  const auto save_low_power_voice = bus.read8(kSysDataAddress - 4u);
+  const auto save_low_power_full = bus.read8(kSysDataAddress - 3u);
+  const auto save_brightness_default = bus.read8(kSysDataAddress - 2u);
+  const auto save_brightness_min = bus.read8(kSysDataAddress - 1u);
+  const auto save_brightness_max = bus.read8(kSysDataAddress);
+  const auto wakeup_flag = bus.read8(0x00003ffbu);
+  const char *calibration_hint = "none";
+  std::uint32_t calibration_target_x = 0;
+  std::uint32_t calibration_target_y = 0;
+  if (state.pc >= 0x02019554u && state.pc <= 0x02019d80u) {
+    calibration_hint = "tap upper-left cross";
+    calibration_target_x = 16;
+    calibration_target_y = 24;
+  }
 
   std::FILE *file = std::fopen(request.path.c_str(), "wb");
   if (!file) {
@@ -2108,6 +2490,38 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             "  halted: %s,\n"
                             "  faulted: %s,\n"
                             "  unknownAccesses: %llu,\n"
+                            "  touch: {\n"
+                            "    stage: %u,\n"
+                            "    status: %u,\n"
+                            "    adcX: %u,\n"
+                            "    adcY: %u,\n"
+                            "    logX: %u,\n"
+                            "    logY: %u,\n"
+                            "    ulX: %u,\n"
+                            "    ulY: %u,\n"
+                            "    brX: %u,\n"
+                            "    brY: %u,\n"
+                            "    calibrationHint: \"%s\",\n"
+                            "    targetX: %u,\n"
+                            "    targetY: %u\n"
+                            "  },\n"
+                            "  adc: {\n"
+                            "    result: %u,\n"
+                            "    select: \"%s\",\n"
+                            "    enable: \"%s\",\n"
+                            "    complete: \"%s\",\n"
+                            "    channels: [%u, %u, %u, %u, %u, %u, %u, %u]\n"
+                            "  },\n"
+                            "  loader: {\n"
+                            "    lowPowerForce: %u,\n"
+                            "    lowPowerNormal: %u,\n"
+                            "    lowPowerVoice: %u,\n"
+                            "    lowPowerFull: %u,\n"
+                            "    brightnessDefault: %u,\n"
+                            "    brightnessMin: %u,\n"
+                            "    brightnessMax: %u,\n"
+                            "    wakeupFlag: \"%s\"\n"
+                            "  },\n"
                             "  lcdc: {\n"
                             "    width: %u,\n"
                             "    height: %u,\n"
@@ -2121,19 +2535,40 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             "    invert: %s,\n"
                             "    blank: %s,\n"
                             "    color: %s\n"
+                            "  },\n"
+                            "  irq: {\n"
+                            "    flags0: \"%s\",\n"
+                            "    flags1: \"%s\",\n"
+                            "    flags2: \"%s\",\n"
+                            "    flags3: \"%s\",\n"
+                            "    flags4: \"%s\",\n"
+                            "    flags5: \"%s\",\n"
+                            "    lcdcIrqHigh: \"%s\",\n"
+                            "    lcdcStatusHigh: \"%s\"\n"
                             "  }\n"
                             "};\n",
                             status, static_cast<unsigned long long>(executed_steps),
                             static_cast<unsigned long long>(state.cycles), hex_string(state.pc, 8).c_str(),
                             hex_string(state.psr.value(), 8).c_str(), hex_string(state.sp, 8).c_str(),
                             state.halted ? "true" : "false", state.faulted ? "true" : "false",
-                            static_cast<unsigned long long>(unknown_total), (hsize + 1u) * 8u, vsize + 1u, bpp,
+                            static_cast<unsigned long long>(unknown_total), tp_stage, tp_status, tp_adc_x, tp_adc_y,
+                            tp_log_x, tp_log_y, tp_ul_x, tp_ul_y, tp_br_x, tp_br_y, calibration_hint,
+                            calibration_target_x, calibration_target_y, ad_result, hex_string(ad_select, 2).c_str(),
+                            hex_string(ad_enable, 2).c_str(), hex_string(ad_complete, 2).c_str(), ad_channels[0],
+                            ad_channels[1], ad_channels[2], ad_channels[3], ad_channels[4], ad_channels[5],
+                            ad_channels[6], ad_channels[7], save_low_power_force, save_low_power_normal,
+                            save_low_power_voice, save_low_power_full, save_brightness_default, save_brightness_min,
+                            save_brightness_max, hex_string(wakeup_flag, 2).c_str(), (hsize + 1u) * 8u, vsize + 1u, bpp,
                             hex_string(mode0, 4).c_str(), hex_string(mode1, 4).c_str(),
                             hex_string(screen_start, 4).c_str(), external_vram ? "external SDRAM" : "internal VRAM",
                             source_offset, (mode0 & 0x0010u) != 0 ? "true" : "false",
                             (mode1 & 0x0200u) != 0 ? "true" : "false",
                             (mode1 & 0x0100u) != 0 ? "true" : "false",
-                            (mode1 & 0x4000u) != 0 ? "true" : "false") >= 0;
+                            (mode1 & 0x4000u) != 0 ? "true" : "false", hex_string(int_flags0, 4).c_str(),
+                            hex_string(int_flags1, 4).c_str(), hex_string(int_flags2, 4).c_str(),
+                            hex_string(int_flags3, 4).c_str(), hex_string(int_flags4, 4).c_str(),
+                            hex_string(int_flags5, 4).c_str(), hex_string(lcdc_irq_high, 2).c_str(),
+                            hex_string(lcdc_status_high, 2).c_str()) >= 0;
   const auto close_ok = std::fclose(file) == 0;
   if (!write_ok || !close_ok) {
     error = "failed to write live status output: " + request.path;
@@ -2305,14 +2740,20 @@ bool write_vram_image(c33::Bus &bus, const VramImageDumpRequest &dump, std::stri
         index = pixels[static_cast<std::size_t>(source_offset + source_pixel)];
       } else if (bpp == 4) {
         const auto byte = pixels[static_cast<std::size_t>(source_offset + source_pixel / 2ull)];
-        index = static_cast<std::uint8_t>((source_pixel & 1ull) == 0 ? (byte >> 4) : byte & 0x0fu);
+        if (dump.lcdc) {
+          index = static_cast<std::uint8_t>((source_pixel & 1ull) == 0 ? (byte >> 4) : byte & 0x0fu);
+        } else {
+          index = static_cast<std::uint8_t>((source_pixel & 1ull) == 0 ? byte & 0x0fu : (byte >> 4));
+        }
       } else if (bpp == 2) {
         const auto byte = pixels[static_cast<std::size_t>(source_offset + source_pixel / 4ull)];
-        const auto shift = static_cast<unsigned>((3ull - (source_pixel & 3ull)) * 2ull);
+        const auto subpixel = static_cast<unsigned>(source_pixel & 3ull);
+        const auto shift = dump.lcdc ? (6u - subpixel * 2u) : (subpixel * 2u);
         index = static_cast<std::uint8_t>((byte >> shift) & 0x03u);
       } else {
         const auto byte = pixels[static_cast<std::size_t>(source_offset + source_pixel / 8ull)];
-        const auto bit = static_cast<unsigned>(7ull - (source_pixel & 7ull));
+        const auto subpixel = static_cast<unsigned>(source_pixel & 7ull);
+        const auto bit = dump.lcdc ? (7u - subpixel) : subpixel;
         index = ((byte >> bit) & 0x01u) != 0 ? 1u : 0u;
       }
 
@@ -2399,6 +2840,37 @@ bool write_vram_image(c33::Bus &bus, const VramImageDumpRequest &dump, std::stri
   return true;
 }
 
+bool write_binary_memory_dump(c33::Bus &bus, const BinaryMemoryDumpRequest &dump, std::string &error) {
+  std::ofstream out(dump.path, std::ios::binary);
+  if (!out) {
+    error = "failed to open binary memory dump output: " + dump.path;
+    return false;
+  }
+
+  std::vector<char> chunk;
+  chunk.reserve(4096);
+  for (std::uint32_t i = 0; i < dump.memory.length; ++i) {
+    chunk.push_back(static_cast<char>(bus.read8(dump.memory.address + i)));
+    if (chunk.size() == 4096u) {
+      out.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+      chunk.clear();
+      if (!out) {
+        error = "failed to write binary memory dump output: " + dump.path;
+        return false;
+      }
+    }
+  }
+
+  if (!chunk.empty()) {
+    out.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+  }
+  if (!out) {
+    error = "failed to write binary memory dump output: " + dump.path;
+    return false;
+  }
+  return true;
+}
+
 void force_gui_timer(c33::Bus &bus) {
   bus.write8(0x00040149u, 0x0fu);
   bus.write8(0x00040267u, static_cast<std::uint8_t>((bus.read8(0x00040267u) & 0xf0u) | 0x03u));
@@ -2412,6 +2884,39 @@ void force_gui_paint(c33::Bus &bus) {
   static constexpr std::uint32_t kDesktopMsgQueue = 0x0253a3c8u;
   static constexpr std::uint32_t kQsPaint = 0x02000000u;
   bus.write32(kDesktopMsgQueue, bus.read32(kDesktopMsgQueue) | kQsPaint);
+}
+
+bool drain_uart_log(c33::Bus &bus, std::ostream *uart_log, std::uint8_t &current_channel, bool &line_start) {
+  if (uart_log == nullptr || bus.serial_output().empty()) {
+    return true;
+  }
+  for (const auto &byte : bus.serial_output()) {
+    if (line_start || byte.channel != current_channel) {
+      if (!line_start) {
+        *uart_log << "\n";
+      }
+      current_channel = byte.channel;
+      *uart_log << "[uart" << static_cast<unsigned>(current_channel) << "] ";
+      line_start = false;
+    }
+    if (byte.value == '\r') {
+      continue;
+    }
+    if (byte.value == '\n') {
+      *uart_log << "\n";
+      line_start = true;
+      continue;
+    }
+    if (std::isprint(static_cast<unsigned char>(byte.value)) != 0 || byte.value == '\t' || byte.value >= 0x80u) {
+      *uart_log << static_cast<char>(byte.value);
+    } else {
+      *uart_log << "\\x" << std::hex << std::setw(2) << std::setfill('0') << static_cast<unsigned>(byte.value)
+                << std::dec << std::setfill(' ');
+    }
+  }
+  bus.clear_serial_output();
+  uart_log->flush();
+  return static_cast<bool>(*uart_log);
 }
 
 } // namespace
@@ -2436,6 +2941,7 @@ int main(int argc, char **argv) {
   for (const auto &key : options.matrix_keys) {
     bus.set_key_matrix(key.row, key.column, true);
   }
+  apply_live_input_file(bus, options.live_input);
 
   std::string error;
   if (!options.elf_path.empty()) {
@@ -2499,6 +3005,18 @@ int main(int argc, char **argv) {
     }
     debug_output = &debug_output_file;
   }
+  std::ofstream uart_log_file;
+  std::ostream *uart_log = nullptr;
+  std::uint8_t uart_log_channel = 0xffu;
+  bool uart_log_line_start = true;
+  if (!options.uart_log_path.empty()) {
+    uart_log_file.open(options.uart_log_path, std::ios::out | std::ios::binary);
+    if (!uart_log_file) {
+      std::cerr << "failed to open UART log: " << options.uart_log_path << "\n";
+      return 1;
+    }
+    uart_log = &uart_log_file;
+  }
 
   c33::Cpu cpu(bus);
   if (options.has_entry) {
@@ -2507,6 +3025,14 @@ int main(int argc, char **argv) {
   } else {
     cpu.reset();
   }
+  if (options.has_ttbr) {
+    bus.set_ttbr(options.ttbr);
+    cpu.state().ttbr = bus.ttbr();
+  }
+  if (options.bootloader_lcdc_240x160_2bpp) {
+    std::fill(bus.vram().begin(), bus.vram().end(), 0xffu);
+  }
+  force_configured_lcdc(bus, options);
 
   const auto unknown_total = [&]() {
     return static_cast<std::uint64_t>(bus.unknown_accesses().size()) + bus.suppressed_unknown_access_count();
@@ -2517,6 +3043,7 @@ int main(int argc, char **argv) {
   std::size_t trace_tail_next = 0;
   bool pc_outside_armed = !options.has_pc_outside_after_hit;
   bool pc_inside_armed = !options.has_pc_inside_after_hit;
+  std::map<std::uint32_t, std::uint64_t> stop_pc_hit_counts;
   std::uint64_t executed_steps = 0;
   bool key1_wake_active = false;
   bool key1_wake_ever_injected = false;
@@ -2525,10 +3052,12 @@ int main(int argc, char **argv) {
   const bool key1_wake_uses_implicit_matrix_key = options.matrix_keys.empty();
   bool matrix_keys_active = !options.matrix_keys.empty();
   std::uint64_t key1_wake_release_step = 0;
+  std::uint64_t live_input_next_step = options.live_input.interval;
   std::uint64_t peripheral_cycle_accum = 0;
   if (options.trace_tail != 0) {
     trace_tail.reserve(options.trace_tail);
   }
+  force_configured_lcdc(bus, options);
   if (!options.live_status.path.empty() && !write_live_status_js(cpu.state(), bus, executed_steps, options.live_status, error)) {
     std::cerr << error << "\n";
     return 1;
@@ -2540,6 +3069,10 @@ int main(int argc, char **argv) {
   }
   std::map<std::uint64_t, std::uint64_t> wait_skip_log_counts;
   while (executed_steps < options.steps && !cpu.state().faulted) {
+    if (!options.live_input.path.empty() && executed_steps >= live_input_next_step) {
+      apply_live_input_file(bus, options.live_input);
+      live_input_next_step = executed_steps + options.live_input.interval;
+    }
     if (matrix_keys_active && options.matrix_key_release_steps != 0 &&
         executed_steps >= options.matrix_key_release_steps) {
       for (const auto &key : options.matrix_keys) {
@@ -2550,6 +3083,7 @@ int main(int argc, char **argv) {
     if (options.wake_key1_on_halt && key1_wake_active &&
         options.wake_key1_release_steps != 0 && executed_steps >= key1_wake_release_step) {
       bus.set_key_input(0x1fu, 0xffu);
+      bus.set_port0_external_input(0x00u, 0x10u);
       if (key1_wake_uses_implicit_matrix_key) {
         bus.set_key_matrix(0, 0, false);
       }
@@ -2560,12 +3094,16 @@ int main(int argc, char **argv) {
       if (!options.run_peripherals) {
         break;
       }
+      if (!options.live_input.path.empty()) {
+        apply_live_input_file(bus, options.live_input);
+      }
       if (options.force_gui_timer && force_gui_timer_armed) {
         force_gui_timer(bus);
       }
       if (options.wake_key1_on_halt && !key1_wake_active &&
           (options.wake_key1_repeat || !key1_wake_ever_injected)) {
         bus.set_key_input(0x1fu, 0xfeu);
+        bus.set_port0_external_input(0x10u, 0x00u);
         if (key1_wake_uses_implicit_matrix_key) {
           bus.set_key_matrix(0, 0, true);
         }
@@ -2581,7 +3119,14 @@ int main(int argc, char **argv) {
       peripheral_cycle_accum = 0;
       log_memory_watch_changes(bus, options.memory_watches, memory_watch_snapshots, *debug_output, executed_steps,
                                cpu.state().pc, bus.fetch16(cpu.state().pc), "halt-peripherals", cpu.state());
-      if (!request_peripheral_interrupts(cpu, bus)) {
+      const bool requested_interrupt = request_peripheral_interrupts(cpu, bus);
+      if (requested_interrupt && !cpu.state().psr.ie()) {
+        // Epson firmware uses HALT inside PowerIdle; let a pending wake source enter its ISR
+        // even when the saved PSR has IE clear at the halt point.
+        cpu.state().psr.set_ie(true);
+      }
+      if (!requested_interrupt) {
+        force_configured_lcdc(bus, options);
         for (const auto &dump : options.vram_image_dumps) {
           if (dump.live_interval == 0) {
             continue;
@@ -2597,6 +3142,7 @@ int main(int argc, char **argv) {
           return 1;
         }
         if (should_stop_on_pc(cpu.state().pc, options.stop_pcs) ||
+            should_stop_on_pc_hit(cpu.state().pc, options.stop_pc_hits, stop_pc_hit_counts) ||
             (options.has_pc_outside_range && pc_outside_armed && !pc_in_range(cpu.state().pc, options.pc_outside_range)) ||
             (options.has_pc_inside_range && pc_inside_armed && pc_in_range(cpu.state().pc, options.pc_inside_range) &&
              (!options.has_pc_inside_after_hit || cpu.state().pc != options.pc_inside_after_hit))) {
@@ -2616,13 +3162,26 @@ int main(int argc, char **argv) {
       force_gui_paint(bus);
       force_gui_paint_done = true;
     }
+    if (options.force_dt2_tp_calibration_ok && pc == 0x02008cc8u) {
+      cpu.state().r[4] = 1u;
+    }
+    if (options.force_d300_tp_calibration_ok && pc == 0x02019554u) {
+      seed_d300_tp_calibration(bus);
+      auto &state = cpu.state();
+      state.r[4] = 1u;
+      state.pc = state.alr & 0x0ffffffeu;
+      state.ext.clear();
+      state.delay.clear();
+      continue;
+    }
     if (options.has_pc_outside_after_hit && pc == options.pc_outside_after_hit) {
       pc_outside_armed = true;
     }
     if (options.has_pc_inside_after_hit && pc == options.pc_inside_after_hit) {
       pc_inside_armed = true;
     }
-    if (should_stop_on_pc(pc, options.stop_pcs)) {
+    if (should_stop_on_pc(pc, options.stop_pcs) ||
+        should_stop_on_pc_hit(pc, options.stop_pc_hits, stop_pc_hit_counts)) {
       break;
     }
     if (options.has_pc_outside_range && pc_outside_armed && !pc_in_range(pc, options.pc_outside_range)) {
@@ -2942,6 +3501,10 @@ int main(int argc, char **argv) {
             request_peripheral_interrupts(cpu, bus);
           }
         }
+        if (!drain_uart_log(bus, uart_log, uart_log_channel, uart_log_line_start)) {
+          std::cerr << "failed to write UART log: " << options.uart_log_path << "\n";
+          return 1;
+        }
         continue;
       }
     }
@@ -2959,6 +3522,10 @@ int main(int argc, char **argv) {
     const auto cycles_before = cpu.state().cycles;
     const auto result = cpu.step();
     executed_steps += 1;
+    if (!drain_uart_log(bus, uart_log, uart_log_channel, uart_log_line_start)) {
+      std::cerr << "failed to write UART log: " << options.uart_log_path << "\n";
+      return 1;
+    }
     if (options.run_peripherals && result.ok) {
       const auto cycles_after = cpu.state().cycles;
       peripheral_cycle_accum += cycles_after >= cycles_before ? cycles_after - cycles_before : 0;
@@ -2975,6 +3542,7 @@ int main(int argc, char **argv) {
     }
     if (!result.ok) {
       std::cerr << result.diagnostic << "\n";
+      force_configured_lcdc(bus, options);
       if (!options.live_status.path.empty()) {
         write_live_status_js(cpu.state(), bus, executed_steps, options.live_status, error);
       }
@@ -2993,6 +3561,7 @@ int main(int argc, char **argv) {
       break;
     }
 
+    force_configured_lcdc(bus, options);
     for (const auto &dump : options.vram_image_dumps) {
       if (dump.live_interval == 0 || (executed_steps % dump.live_interval) != 0) {
         continue;
@@ -3010,6 +3579,7 @@ int main(int argc, char **argv) {
     }
   }
 
+  force_configured_lcdc(bus, options);
   for (const auto &dump : options.vram_image_dumps) {
     if (!write_vram_image(bus, dump, error)) {
       std::cerr << error << "\n";
@@ -3019,6 +3589,12 @@ int main(int argc, char **argv) {
   if (!options.live_status.path.empty() && !write_live_status_js(cpu.state(), bus, executed_steps, options.live_status, error)) {
     std::cerr << error << "\n";
     return 1;
+  }
+  for (const auto &dump : options.binary_memory_dumps) {
+    if (!write_binary_memory_dump(bus, dump, error)) {
+      std::cerr << error << "\n";
+      return 1;
+    }
   }
 
   if (options.state_json) {
