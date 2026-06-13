@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace c33 {
@@ -81,9 +82,13 @@ private:
   void write_nand8(std::uint8_t value);
   [[nodiscard]] bool should_auto_trigger_hsdma_on_enable(std::size_t channel) const;
   [[nodiscard]] std::uint8_t nand_byte_at(std::uint32_t physical_offset) const;
+  [[nodiscard]] std::uint32_t nand_address_offset() const;
+  [[nodiscard]] std::uint32_t nand_row_address() const;
   [[nodiscard]] std::uint8_t nand_ecc_parity_byte(std::uint32_t address) const;
   void update_nand_read_offset();
   void update_nand_spare_read_offset();
+  void commit_nand_program();
+  void erase_nand_block();
   void reset_nand_ecc();
   void update_nand_ecc(std::uint8_t value);
   void run_hsdma_channel(std::size_t channel);
@@ -139,6 +144,9 @@ private:
   std::uint8_t nand_address_count_ = 0;
   std::uint8_t nand_id_index_ = 0;
   NandMode nand_mode_ = NandMode::Idle;
+  std::vector<std::pair<std::uint32_t, std::uint8_t>> nand_program_writes_;
+  std::uint32_t nand_program_offset_ = 0;
+  bool nand_program_offset_valid_ = false;
   std::uint8_t port2_data_ = 0;
   std::uint8_t port2_ext_ = 0;
   std::uint8_t area_access_ = 0;

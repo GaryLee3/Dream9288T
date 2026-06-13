@@ -1,5 +1,6 @@
 #include "c33/bus.hpp"
 
+#include <algorithm>
 #include <iomanip>
 #include <sstream>
 #include <utility>
@@ -199,6 +200,9 @@ void Bus::set_nand_dump(std::vector<std::uint8_t> dump) {
   nand_address_count_ = 0;
   nand_id_index_ = 0;
   nand_mode_ = NandMode::Idle;
+  nand_program_writes_.clear();
+  nand_program_offset_ = 0;
+  nand_program_offset_valid_ = false;
   reset_nand_ecc();
 }
 
@@ -2082,11 +2086,15 @@ void Bus::write_nand8(std::uint8_t value) {
       nand_mode_ = NandMode::ProgramSetup;
       nand_address_.fill(0);
       nand_address_count_ = 0;
+      nand_program_writes_.clear();
+      nand_program_offset_ = 0;
+      nand_program_offset_valid_ = false;
       return;
     case 0x85:
       nand_mode_ = NandMode::ProgramSetup;
       nand_address_.fill(0);
       nand_address_count_ = 0;
+      nand_program_offset_valid_ = false;
       return;
     case 0x90:
       nand_mode_ = NandMode::ReadId;
@@ -2095,6 +2103,9 @@ void Bus::write_nand8(std::uint8_t value) {
       nand_address_count_ = 0;
       return;
     case 0x10:
+      if (nand_mode_ == NandMode::ProgramSetup) {
+        commit_nand_program();
+      }
       nand_mode_ = NandMode::ReadStatus;
       return;
     case 0x60:
@@ -2103,6 +2114,9 @@ void Bus::write_nand8(std::uint8_t value) {
       nand_address_count_ = 0;
       return;
     case 0xd0:
+      if (nand_mode_ == NandMode::EraseSetup) {
+        erase_nand_block();
+      }
       nand_mode_ = NandMode::ReadStatus;
       return;
     case 0xff:
@@ -2127,6 +2141,26 @@ void Bus::write_nand8(std::uint8_t value) {
     }
   }
 
+  if (!ale && nand_mode_ == NandMode::ProgramSetup) {
+    if (!nand_program_offset_valid_) {
+      if (nand_address_count_ >= 4u) {
+        nand_program_offset_ = nand_address_offset();
+      } else if (nand_address_count_ >= 2u && !nand_program_writes_.empty()) {
+        const auto page_base =
+            (nand_program_offset_ / (kNandPageDataSize + kNandPageSpareSize)) *
+            (kNandPageDataSize + kNandPageSpareSize);
+        const auto column = static_cast<std::uint32_t>(nand_address_[0]) |
+                            (static_cast<std::uint32_t>(nand_address_[1]) << 8u);
+        nand_program_offset_ = page_base + column;
+      } else {
+        nand_program_offset_ = nand_address_offset();
+      }
+      nand_program_offset_valid_ = true;
+    }
+    nand_program_writes_.push_back({nand_program_offset_, value});
+    nand_program_offset_ += 1u;
+  }
+
   if (nand_ecc_enable_ != 0) {
     update_nand_ecc(value);
   }
@@ -2143,7 +2177,7 @@ std::uint8_t Bus::nand_byte_at(std::uint32_t physical_offset) const {
   return nand_dump_[physical_offset];
 }
 
-void Bus::update_nand_read_offset() {
+std::uint32_t Bus::nand_address_offset() const {
   std::uint32_t column = 0;
   std::uint32_t row = 0;
   if (nand_address_count_ >= 5) {
@@ -2161,7 +2195,27 @@ void Bus::update_nand_read_offset() {
     column = nand_address_[0];
     row = nand_address_[1];
   }
-  nand_read_offset_ = row * (kNandPageDataSize + kNandPageSpareSize) + column;
+  return row * (kNandPageDataSize + kNandPageSpareSize) + column;
+}
+
+std::uint32_t Bus::nand_row_address() const {
+  if (nand_address_count_ >= 3) {
+    return static_cast<std::uint32_t>(nand_address_[0]) |
+           (static_cast<std::uint32_t>(nand_address_[1]) << 8) |
+           (static_cast<std::uint32_t>(nand_address_[2]) << 16);
+  }
+  if (nand_address_count_ >= 2) {
+    return static_cast<std::uint32_t>(nand_address_[0]) |
+           (static_cast<std::uint32_t>(nand_address_[1]) << 8);
+  }
+  if (nand_address_count_ >= 1) {
+    return nand_address_[0];
+  }
+  return 0;
+}
+
+void Bus::update_nand_read_offset() {
+  nand_read_offset_ = nand_address_offset();
 }
 
 void Bus::update_nand_spare_read_offset() {
@@ -2177,6 +2231,30 @@ void Bus::update_nand_spare_read_offset() {
     row = nand_address_[1];
   }
   nand_read_offset_ = row * (kNandPageDataSize + kNandPageSpareSize) + kNandPageDataSize + column;
+}
+
+void Bus::commit_nand_program() {
+  for (const auto &[offset, value] : nand_program_writes_) {
+    if (offset < nand_dump_.size()) {
+      nand_dump_[offset] = static_cast<std::uint8_t>(nand_dump_[offset] & value);
+    }
+  }
+  nand_program_writes_.clear();
+  nand_program_offset_valid_ = false;
+}
+
+void Bus::erase_nand_block() {
+  static constexpr std::uint32_t kPagesPerBlock = 64u;
+  const auto row = nand_row_address();
+  const auto first_row = row & ~(kPagesPerBlock - 1u);
+  const auto block_offset = first_row * (kNandPageDataSize + kNandPageSpareSize);
+  if (block_offset >= nand_dump_.size()) {
+    return;
+  }
+  const auto block_size = kPagesPerBlock * (kNandPageDataSize + kNandPageSpareSize);
+  const auto end = std::min<std::size_t>(nand_dump_.size(), block_offset + block_size);
+  std::fill(nand_dump_.begin() + static_cast<std::ptrdiff_t>(block_offset),
+            nand_dump_.begin() + static_cast<std::ptrdiff_t>(end), 0xffu);
 }
 
 std::uint8_t Bus::nand_ecc_parity_byte(std::uint32_t address) const {
@@ -2269,12 +2347,11 @@ bool Bus::should_auto_trigger_hsdma_on_enable(std::size_t channel) const {
 
   const bool dual_address = (control & 0x8000u) != 0;
   const auto transfer_mode = static_cast<std::uint8_t>((dest_high >> 14) & 0x03u);
-  const auto source_inc_mode = static_cast<std::uint8_t>((source_high >> 12) & 0x03u);
   const auto dest_inc_mode = static_cast<std::uint8_t>((dest_high >> 12) & 0x03u);
-  const bool byte_width = (source_high & 0x4000u) == 0;
+  const auto width = (source_high & 0x4000u) != 0 ? 2u : 1u;
   const auto source = static_cast<std::uint32_t>(((source_high & 0x0fffu) << 16) | source_low);
 
-  return dual_address && transfer_mode == 0x01u && byte_width && source_inc_mode == 0x00u &&
+  return dual_address && transfer_mode == 0x01u && (width == 1u || width == 2u) &&
          (dest_inc_mode == 0x02u || dest_inc_mode == 0x03u) && counter != 0 &&
          source == kNandDataAddress;
 }
@@ -2336,11 +2413,12 @@ void Bus::run_hsdma_channel(std::size_t channel) {
 
   auto source = static_cast<std::uint32_t>(((source_high & 0x0fffu) << 16) | source_low);
   auto dest = static_cast<std::uint32_t>(((dest_high & 0x0fffu) << 16) | dest_low);
+  const bool source_is_nand_data = source == kNandDataAddress;
 
   if (dual_address) {
     for (std::uint64_t unit = 0; unit < units; ++unit) {
       for (std::uint32_t byte = 0; byte < width; ++byte) {
-        const auto value = read8(source + byte);
+        const auto value = read8(source_is_nand_data ? kNandDataAddress : source + byte);
         write8(dest + byte, value);
       }
       source = advance(source, source_inc_mode, source_step);
