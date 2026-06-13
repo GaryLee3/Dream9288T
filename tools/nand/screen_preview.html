@@ -341,6 +341,18 @@
       }
     });
 
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("image")) {
+      imagePath.value = params.get("image");
+      screen.src = imagePath.value;
+    }
+    if (params.has("status")) {
+      statusPath.value = params.get("status");
+    }
+    if (params.has("refresh")) {
+      refreshMs.value = params.get("refresh");
+    }
+
     refreshButton.addEventListener("click", refresh);
     imagePath.addEventListener("change", refresh);
     statusPath.addEventListener("change", refresh);

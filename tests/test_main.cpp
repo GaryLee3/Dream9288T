@@ -1553,6 +1553,43 @@ void test_interrupt_flags_and_timer16_request() {
   expect(found, "16-bit timer compare B1 raises external interrupt vector 34 at configured priority");
 }
 
+void test_os_tick_timer5_compare_b_request() {
+  c33::Bus bus;
+
+  bus.write8(0x00040268u, 0x40u);
+  bus.write8(0x00040274u, 0x40u);
+  bus.write8(0x00040284u, 0xc0u);
+  bus.write8(0x0004014cu, 0x0eu);
+  bus.write16(0x000481a8u, 0xffffu);
+  bus.write16(0x000481aau, 500u);
+  bus.write8(0x000481aeu, 0x03u);
+  bus.advance_peripherals(1024u * 500u);
+
+  bool found = false;
+  for (const auto &request : bus.interrupt_requests()) {
+    found = found || (request.index == 34u && request.level == 4u);
+  }
+  expect(found, "16-bit timer5 compare B raises the OS tick external interrupt vector 50");
+}
+
+void test_gui_timer2_compare_b_request() {
+  c33::Bus bus;
+
+  bus.write8(0x00040267u, 0x03u);
+  bus.write8(0x00040273u, 0x04u);
+  bus.write8(0x00040283u, 0x04u);
+  bus.write8(0x00040149u, 0x08u);
+  bus.write16(0x00048192u, 4u);
+  bus.write8(0x00048196u, 0x03u);
+  bus.advance_peripherals(4u);
+
+  bool found = false;
+  for (const auto &request : bus.interrupt_requests()) {
+    found = found || (request.index == 22u && request.level == 3u);
+  }
+  expect(found, "16-bit timer2 compare B raises the GUI timer external interrupt vector 38");
+}
+
 void test_sleep_wakeup_does_not_advance_internal_timers() {
   c33::Bus bus;
 
@@ -2731,6 +2768,8 @@ int main() {
   test_external_interrupt_waits_for_ie_and_higher_priority();
   test_external_interrupt_selects_lowest_vector_when_levels_tie();
   test_interrupt_flags_and_timer16_request();
+  test_os_tick_timer5_compare_b_request();
+  test_gui_timer2_compare_b_request();
   test_sleep_wakeup_does_not_advance_internal_timers();
   test_timer_interrupt_wakes_halted_cpu();
   test_key_input_transition_interrupt_request();

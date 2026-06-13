@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>C33 VRAM Preview</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: "Segoe UI", Arial, sans-serif;
+      background: #f5f5f2;
+      color: #151713;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 300px;
+    }
+
+    main {
+      min-width: 0;
+      display: grid;
+      place-items: center;
+      padding: 18px;
+      background:
+        linear-gradient(45deg, #dedfd9 25%, transparent 25%),
+        linear-gradient(-45deg, #dedfd9 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #dedfd9 75%),
+        linear-gradient(-45deg, transparent 75%, #dedfd9 75%);
+      background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+      background-size: 16px 16px;
+    }
+
+    .screen {
+      width: min(100%, calc(100vh * 3 / 2 - 36px));
+      max-width: 960px;
+      aspect-ratio: 3 / 2;
+      border: 1px solid #20241d;
+      background: #fff;
+      box-shadow: 0 10px 28px rgb(0 0 0 / 16%);
+    }
+
+    img {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: contain;
+      image-rendering: pixelated;
+    }
+
+    aside {
+      display: grid;
+      align-content: start;
+      gap: 12px;
+      padding: 16px;
+      border-left: 1px solid #d5d8cf;
+      background: #fbfbf8;
+      font-size: 13px;
+    }
+
+    h1 {
+      margin: 0 0 4px;
+      font-size: 18px;
+    }
+
+    dl {
+      display: grid;
+      grid-template-columns: 92px 1fr;
+      gap: 7px 10px;
+      margin: 0;
+      line-height: 1.35;
+    }
+
+    dt {
+      color: #62685d;
+    }
+
+    dd {
+      margin: 0;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      overflow-wrap: anywhere;
+    }
+
+    .badge {
+      width: fit-content;
+      min-width: 72px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      text-align: center;
+      font-family: "Segoe UI", Arial, sans-serif;
+      font-weight: 650;
+      background: #ece5cf;
+      color: #705313;
+    }
+
+    .running {
+      background: #d9ece0;
+      color: #0e5d2d;
+    }
+
+    .faulted {
+      background: #f1d7d7;
+      color: #8a1f1f;
+    }
+
+    @media (max-width: 820px) {
+      body {
+        grid-template-columns: 1fr;
+      }
+
+      aside {
+        border-left: 0;
+        border-top: 1px solid #d5d8cf;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="screen">
+      <img id="screen" src="stage/live_vram_240x160_2bpp.bmp" alt="VRAM preview">
+    </div>
+  </main>
+  <aside>
+    <h1>C33 VRAM</h1>
+    <dl>
+      <dt>State</dt>
+      <dd><span id="state" class="badge">Waiting</span></dd>
+      <dt>PC</dt>
+      <dd id="pc">-</dd>
+      <dt>Cycles</dt>
+      <dd id="cycles">-</dd>
+      <dt>Steps</dt>
+      <dd id="steps">-</dd>
+      <dt>Unknown</dt>
+      <dd id="unknown">-</dd>
+      <dt>Frame</dt>
+      <dd id="frame">-</dd>
+      <dt>Updated</dt>
+      <dd id="updated">-</dd>
+    </dl>
+  </aside>
+  <script>
+    const img = document.getElementById("screen");
+    const state = document.getElementById("state");
+    const pc = document.getElementById("pc");
+    const cycles = document.getElementById("cycles");
+    const steps = document.getElementById("steps");
+    const unknown = document.getElementById("unknown");
+    const frame = document.getElementById("frame");
+    const updated = document.getElementById("updated");
+    let statusScript = null;
+
+    function stamp(path) {
+      return `${path}?t=${Date.now()}`;
+    }
+
+    function text(node, value) {
+      node.textContent = value === undefined || value === null || value === "" ? "-" : String(value);
+    }
+
+    function number(value) {
+      return Number(value || 0).toLocaleString();
+    }
+
+    function applyStatus(data) {
+      if (!data) {
+        return;
+      }
+      state.className = `badge ${data.status || ""}`;
+      state.textContent = data.status || "Waiting";
+      text(pc, data.pc);
+      text(cycles, number(data.cycles));
+      text(steps, number(data.executedSteps));
+      text(unknown, number(data.unknownAccesses));
+      if (data.lcdc) {
+        text(frame, `${data.lcdc.width}x${data.lcdc.height} ${data.lcdc.bpp}bpp`);
+      }
+    }
+
+    function refresh() {
+      img.src = stamp("stage/live_vram_240x160_2bpp.bmp");
+      if (statusScript) {
+        statusScript.remove();
+      }
+      statusScript = document.createElement("script");
+      statusScript.src = stamp("stage/live_vram_status.js");
+      statusScript.onload = () => applyStatus(window.C33EMU_STATUS);
+      document.head.appendChild(statusScript);
+      updated.textContent = new Date().toLocaleTimeString();
+    }
+
+    refresh();
+    setInterval(refresh, 500);
+  </script>
+</body>
+</html>
