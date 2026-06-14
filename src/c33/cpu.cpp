@@ -2,6 +2,7 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <iomanip>
 #include <limits>
@@ -74,6 +75,24 @@ std::uint32_t saturate_unsigned(std::uint32_t value, std::uint32_t max) {
     return max;
   }
   return value;
+}
+
+float float_from_bits(std::uint32_t bits) {
+  return std::bit_cast<float>(bits);
+}
+
+std::uint32_t float_to_bits(float value) {
+  return std::bit_cast<std::uint32_t>(value);
+}
+
+double double_from_words(std::uint32_t low, std::uint32_t high) {
+  return std::bit_cast<double>((static_cast<std::uint64_t>(high) << 32u) | low);
+}
+
+void double_to_words(double value, std::uint32_t &low, std::uint32_t &high) {
+  const auto bits = std::bit_cast<std::uint64_t>(value);
+  low = static_cast<std::uint32_t>(bits);
+  high = static_cast<std::uint32_t>(bits >> 32u);
 }
 
 bool signed_add64_overflow(std::uint64_t a, std::uint64_t b, std::uint64_t result) {
@@ -175,6 +194,10 @@ StepResult Cpu::step() {
 
   if (state_.halted) {
     return {false, state_.pc, 0, "CPU is halted"};
+  }
+
+  if (execute_softfloat_helper()) {
+    return {true, state_.pc, 0, {}};
   }
 
   const bool completing_delay = state_.delay.pending;
@@ -378,6 +401,200 @@ bool Cpu::accept_pending_external_interrupt() {
   return true;
 }
 
+bool Cpu::execute_softfloat_helper() {
+  static constexpr std::uint32_t kSubsf3 = 0x02084c38u;
+  static constexpr std::uint32_t kD300RelinkedSubsf3 = 0x02084de8u;
+  static constexpr std::uint32_t kAdddf3 = 0x02084a30u;
+  static constexpr std::uint32_t kD300RelinkedAdddf3 = 0x02084be0u;
+  static constexpr std::uint32_t kSubdf3 = 0x02084a2au;
+  static constexpr std::uint32_t kD300RelinkedSubdf3 = 0x02084bdau;
+  static constexpr std::uint32_t kAddsf3 = 0x02084c3eu;
+  static constexpr std::uint32_t kD300RelinkedAddsf3 = 0x02084deeu;
+  static constexpr std::uint32_t kDivsf3 = 0x02084fc0u;
+  static constexpr std::uint32_t kD300RelinkedDivsf3 = 0x02085170u;
+  static constexpr std::uint32_t kDivdf3 = 0x02084da2u;
+  static constexpr std::uint32_t kD300RelinkedDivdf3 = 0x02084f52u;
+  static constexpr std::uint32_t kExtendsfdf2 = 0x0208512eu;
+  static constexpr std::uint32_t kD300RelinkedExtendsfdf2 = 0x020852deu;
+  static constexpr std::uint32_t kEqdf2 = 0x02085208u;
+  static constexpr std::uint32_t kD300RelinkedEqdf2 = 0x020853b8u;
+  static constexpr std::uint32_t kNedf2 = 0x02085214u;
+  static constexpr std::uint32_t kD300RelinkedNedf2 = 0x020853c4u;
+  static constexpr std::uint32_t kGtdf2 = 0x02085220u;
+  static constexpr std::uint32_t kD300RelinkedGtdf2 = 0x020853d0u;
+  static constexpr std::uint32_t kGedf2 = 0x0208522cu;
+  static constexpr std::uint32_t kD300RelinkedGedf2 = 0x020853dcu;
+  static constexpr std::uint32_t kLtdf2 = 0x02085238u;
+  static constexpr std::uint32_t kD300RelinkedLtdf2 = 0x020853e8u;
+  static constexpr std::uint32_t kLedf2 = 0x02085244u;
+  static constexpr std::uint32_t kD300RelinkedLedf2 = 0x020853f4u;
+  static constexpr std::uint32_t kLtsf2 = 0x020852c6u;
+  static constexpr std::uint32_t kD300RelinkedLtsf2 = 0x02085476u;
+  static constexpr std::uint32_t kFixunsdfsi = 0x02085330u;
+  static constexpr std::uint32_t kD300RelinkedFixunsdfsi = 0x020854e0u;
+  static constexpr std::uint32_t kFixsfsi = 0x020853acu;
+  static constexpr std::uint32_t kD300RelinkedFixsfsi = 0x0208555cu;
+  static constexpr std::uint32_t kFloatsidf = 0x0208540cu;
+  static constexpr std::uint32_t kD300RelinkedFloatsidf = 0x020855bcu;
+  static constexpr std::uint32_t kFloatsisf = 0x02085488u;
+  static constexpr std::uint32_t kD300RelinkedFloatsisf = 0x02085638u;
+  static constexpr std::uint32_t kMuldf3 = 0x020854fau;
+  static constexpr std::uint32_t kD300RelinkedMuldf3 = 0x020856aau;
+  static constexpr std::uint32_t kMulsf3 = 0x020856fau;
+  static constexpr std::uint32_t kD300RelinkedMulsf3 = 0x020858aau;
+  static constexpr std::uint32_t kNegdf2 = 0x02085842u;
+  static constexpr std::uint32_t kD300RelinkedNegdf2 = 0x020859f2u;
+  static constexpr std::uint32_t kTruncdfsf2 = 0x0208587cu;
+  static constexpr std::uint32_t kD300RelinkedTruncdfsf2 = 0x02085a2cu;
+
+  const auto return_from_helper = [&]() {
+    state_.pc = align_pc(pop32());
+    state_.cycles += 8;
+    state_.ext.clear();
+    state_.delay.clear();
+  };
+  const auto binary_float = [&](auto op) {
+    state_.r[4] = float_to_bits(op(float_from_bits(state_.r[6]), float_from_bits(state_.r[7])));
+    return_from_helper();
+    return true;
+  };
+
+  switch (state_.pc) {
+  case kSubsf3:
+  case kD300RelinkedSubsf3:
+    return binary_float([](float lhs, float rhs) { return lhs - rhs; });
+  case kAdddf3:
+  case kD300RelinkedAdddf3:
+    double_to_words(double_from_words(state_.r[6], state_.r[7]) + double_from_words(state_.r[8], state_.r[9]),
+                    state_.r[4], state_.r[5]);
+    return_from_helper();
+    return true;
+  case kSubdf3:
+  case kD300RelinkedSubdf3:
+    double_to_words(double_from_words(state_.r[6], state_.r[7]) - double_from_words(state_.r[8], state_.r[9]),
+                    state_.r[4], state_.r[5]);
+    return_from_helper();
+    return true;
+  case kAddsf3:
+  case kD300RelinkedAddsf3:
+    return binary_float([](float lhs, float rhs) { return lhs + rhs; });
+  case kDivsf3:
+  case kD300RelinkedDivsf3:
+    return binary_float([](float lhs, float rhs) { return lhs / rhs; });
+  case kDivdf3:
+  case kD300RelinkedDivdf3:
+    double_to_words(double_from_words(state_.r[6], state_.r[7]) / double_from_words(state_.r[8], state_.r[9]),
+                    state_.r[4], state_.r[5]);
+    return_from_helper();
+    return true;
+  case kMulsf3:
+  case kD300RelinkedMulsf3:
+    return binary_float([](float lhs, float rhs) { return lhs * rhs; });
+  case kExtendsfdf2:
+  case kD300RelinkedExtendsfdf2:
+    double_to_words(static_cast<double>(float_from_bits(state_.r[6])), state_.r[4], state_.r[5]);
+    return_from_helper();
+    return true;
+  case kMuldf3:
+  case kD300RelinkedMuldf3:
+    double_to_words(double_from_words(state_.r[6], state_.r[7]) * double_from_words(state_.r[8], state_.r[9]),
+                    state_.r[4], state_.r[5]);
+    return_from_helper();
+    return true;
+  case kTruncdfsf2:
+  case kD300RelinkedTruncdfsf2:
+    state_.r[4] = float_to_bits(static_cast<float>(double_from_words(state_.r[6], state_.r[7])));
+    return_from_helper();
+    return true;
+  case kNegdf2:
+  case kD300RelinkedNegdf2:
+    double_to_words(-double_from_words(state_.r[6], state_.r[7]), state_.r[4], state_.r[5]);
+    return_from_helper();
+    return true;
+  case kEqdf2:
+  case kD300RelinkedEqdf2:
+    state_.r[4] = double_from_words(state_.r[6], state_.r[7]) == double_from_words(state_.r[8], state_.r[9]) ? 0u : 1u;
+    return_from_helper();
+    return true;
+  case kNedf2:
+  case kD300RelinkedNedf2:
+    state_.r[4] = double_from_words(state_.r[6], state_.r[7]) != double_from_words(state_.r[8], state_.r[9]) ? 1u : 0u;
+    return_from_helper();
+    return true;
+  case kGtdf2:
+  case kD300RelinkedGtdf2:
+    state_.r[4] = double_from_words(state_.r[6], state_.r[7]) > double_from_words(state_.r[8], state_.r[9]) ? 1u : 0u;
+    return_from_helper();
+    return true;
+  case kGedf2:
+  case kD300RelinkedGedf2:
+    state_.r[4] = double_from_words(state_.r[6], state_.r[7]) < double_from_words(state_.r[8], state_.r[9])
+                      ? 0xffffffffu
+                      : 0u;
+    return_from_helper();
+    return true;
+  case kLtdf2:
+  case kD300RelinkedLtdf2:
+    state_.r[4] = double_from_words(state_.r[6], state_.r[7]) < double_from_words(state_.r[8], state_.r[9])
+                      ? 0xffffffffu
+                      : 0u;
+    return_from_helper();
+    return true;
+  case kLedf2:
+  case kD300RelinkedLedf2:
+    state_.r[4] = double_from_words(state_.r[6], state_.r[7]) > double_from_words(state_.r[8], state_.r[9]) ? 1u : 0u;
+    return_from_helper();
+    return true;
+  case kLtsf2:
+  case kD300RelinkedLtsf2:
+    state_.r[4] = float_from_bits(state_.r[6]) < float_from_bits(state_.r[7]) ? 0xffffffffu : 0;
+    return_from_helper();
+    return true;
+  case kFloatsisf:
+  case kD300RelinkedFloatsisf:
+    state_.r[4] = float_to_bits(static_cast<float>(std::bit_cast<std::int32_t>(state_.r[6])));
+    return_from_helper();
+    return true;
+  case kFloatsidf:
+  case kD300RelinkedFloatsidf:
+    double_to_words(static_cast<double>(std::bit_cast<std::int32_t>(state_.r[6])), state_.r[4], state_.r[5]);
+    return_from_helper();
+    return true;
+  case kFixsfsi:
+  case kD300RelinkedFixsfsi: {
+    const float value = float_from_bits(state_.r[6]);
+    if (std::isnan(value)) {
+      state_.r[4] = 0;
+    } else if (value >= static_cast<float>(std::numeric_limits<std::int32_t>::max())) {
+      state_.r[4] = static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max());
+    } else if (value <= static_cast<float>(std::numeric_limits<std::int32_t>::min())) {
+      state_.r[4] = static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::min());
+    } else {
+      state_.r[4] = static_cast<std::uint32_t>(static_cast<std::int32_t>(value));
+    }
+    return_from_helper();
+    return true;
+  }
+  case kFixunsdfsi:
+  case kD300RelinkedFixunsdfsi: {
+    const double value = double_from_words(state_.r[6], state_.r[7]);
+    if (std::isnan(value)) {
+      state_.r[4] = 0;
+    } else if (value >= static_cast<double>(std::numeric_limits<std::uint32_t>::max())) {
+      state_.r[4] = std::numeric_limits<std::uint32_t>::max();
+    } else if (value <= 0.0) {
+      state_.r[4] = 0;
+    } else {
+      state_.r[4] = static_cast<std::uint32_t>(value);
+    }
+    return_from_helper();
+    return true;
+  }
+  default:
+    return false;
+  }
+}
+
 StepResult Cpu::address_error(std::uint32_t pc, std::uint16_t op) {
   state_.pc = pc;
   state_.ext.clear();
@@ -554,13 +771,17 @@ StepResult Cpu::execute_class0(std::uint32_t pc, std::uint16_t op) {
 
     switch (table_index) {
     case 0b00000:
-      push32(state_.r[reg]);
-      state_.cycles += 1;
+      for (std::int32_t index = reg; index >= 0; --index) {
+        push32(state_.r[static_cast<std::size_t>(index)]);
+      }
+      state_.cycles += static_cast<std::uint64_t>(reg) + 1u;
       return {true, pc, op, {}};
 
     case 0b00001:
-      state_.r[reg] = pop32();
-      state_.cycles += 1;
+      for (std::uint8_t index = 0; index <= reg; ++index) {
+        state_.r[index] = pop32();
+      }
+      state_.cycles += static_cast<std::uint64_t>(reg) + 1u;
       return {true, pc, op, {}};
 
     case 0b00010:
@@ -1303,7 +1524,7 @@ StepResult Cpu::execute_class4(std::uint32_t pc, std::uint16_t op) {
     state_.r[rd] = prefixed_result(position);
     state_.psr.set_nz(state_.r[rd]);
     state_.psr.set_v(false);
-    state_.psr.set_c(position == 8);
+    state_.psr.set_c(position != 8);
     consume_ext();
     state_.cycles += 1;
     return {true, pc, op, {}};

@@ -63,6 +63,11 @@ public:
   [[nodiscard]] const std::vector<SerialOutputByte> &serial_output() const { return serial_output_; }
   [[nodiscard]] std::vector<InterruptRequest> interrupt_requests() const;
   [[nodiscard]] std::uint32_t ttbr() const;
+  [[nodiscard]] std::uint8_t touch_last_command() const { return touch_last_command_; }
+  [[nodiscard]] std::uint16_t touch_last_sample() const { return touch_last_sample_; }
+  [[nodiscard]] std::uint8_t touch_command_bits() const { return touch_command_bits_; }
+  [[nodiscard]] std::uint8_t touch_output_bits() const { return touch_output_bits_; }
+  [[nodiscard]] bool touch_dout() const { return touch_dout_; }
   void clear_serial_output();
 
   [[nodiscard]] std::uint16_t fetch16(std::uint32_t address);
@@ -204,6 +209,8 @@ private:
   bool touch_dclk_ = false;
   bool touch_cs_ = true;
   std::uint8_t touch_command_ = 0;
+  std::uint8_t touch_last_command_ = 0;
+  std::uint16_t touch_last_sample_ = 0x03ffu;
   std::uint8_t touch_command_bits_ = 0;
   std::uint16_t touch_shift_ = 0x03ffu;
   std::uint8_t touch_output_bits_ = 0;

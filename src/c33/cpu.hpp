@@ -156,6 +156,7 @@ private:
   bool accept_pending_external_interrupt();
   StepResult address_error(std::uint32_t pc, std::uint16_t op);
   StepResult undefined(std::uint32_t pc, std::uint16_t op, const char *reason);
+  bool execute_softfloat_helper();
 
   StepResult execute_class0(std::uint32_t pc, std::uint16_t op);
   StepResult execute_class1(std::uint32_t pc, std::uint16_t op);

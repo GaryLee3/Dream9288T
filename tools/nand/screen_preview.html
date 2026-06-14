@@ -357,7 +357,7 @@
     let penReleaseTimer = 0;
     let screenWidth = 160;
     let screenHeight = 240;
-    const penReleaseDelayMs = 12000;
+    const penReleaseDelayMs = 180;
     const pen = { down: false, x: 0, y: 0 };
     const pressed = new Set();
     const releaseTimers = new Map();
@@ -440,7 +440,10 @@
       setText(steps, formatNumber(data.executedSteps));
       setText(unknown, formatNumber(data.unknownAccesses));
       if (data.touch) {
-        setText(touch, `status=${data.touch.status} adc=${data.touch.adcX},${data.touch.adcY} log=${data.touch.logX},${data.touch.logY}`);
+        const serial = data.touchSerial
+          ? ` serial=${data.touchSerial.lastCommand}/${data.touchSerial.lastSample} bits=${data.touchSerial.commandBits}/${data.touchSerial.outputBits}`
+          : "";
+        setText(touch, `status=${data.touch.status} adc=${data.touch.adcX},${data.touch.adcY} log=${data.touch.logX},${data.touch.logY}${serial}`);
         const target = data.touch.targetX || data.touch.targetY ? ` (${data.touch.targetX},${data.touch.targetY})` : "";
         setText(calibration, `${data.touch.calibrationHint || "-"}${target}`);
       }
@@ -632,6 +635,8 @@
     screen.addEventListener("pointerup", event => {
       event.preventDefault();
       updatePenFromEvent(event, false, true);
+      updateKeyUi();
+      sendInput(true);
     });
 
     screen.addEventListener("pointercancel", event => {

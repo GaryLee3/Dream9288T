@@ -140,6 +140,7 @@ struct Options {
   bool force_lcdc_160x240_2bpp = false;
   bool has_force_lcdc_screen_start = false;
   bool bootloader_lcdc_240x160_2bpp = false;
+  bool emulate_loader_poweridle = false;
   bool force_dt2_tp_calibration_ok = false;
   bool force_d300_tp_calibration_ok = false;
   std::vector<MemoryDumpRequest> memory_dumps;
@@ -271,6 +272,7 @@ void usage() {
               "              [--force-lcdc-240x160-2bpp] [--force-lcdc-160x240-2bpp]\n"
               "              [--force-lcdc-screen-start VALUE]\n"
               "              [--bootloader-lcdc-240x160-2bpp]\n"
+              "              [--emulate-loader-poweridle]\n"
               "              [--matrix-key ROW:COL] [--matrix-key-code CODE] [--matrix-key-release-steps STEPS]\n"
                "              [--hook-printf ADDR] [--debug-output FILE] [--uart-log FILE]\n"
                "              [--load-nand-raw-boot ADDR FILE PAGE] [--nand-dump FILE] [rom.bin]\n";
@@ -400,6 +402,8 @@ bool parse_args(int argc, char **argv, Options &options) {
     } else if (arg == "--bootloader-lcdc-240x160-2bpp") {
       options.bootloader_lcdc_240x160_2bpp = true;
       options.force_lcdc_240x160_2bpp = true;
+    } else if (arg == "--emulate-loader-poweridle") {
+      options.emulate_loader_poweridle = true;
     } else if (arg == "--wake-key1-release-steps") {
       if (++i >= argc || !parse_u32(argv[i], options.wake_key1_release_steps)) {
         return false;
@@ -869,10 +873,24 @@ bool should_stop_on_pc_hit(std::uint32_t pc, const std::vector<StopPcHitRequest>
 
 void format_hex32(std::ostream &out, std::uint32_t value);
 
-void apply_live_input_file(c33::Bus &bus, const LiveInputRequest &request) {
+void apply_live_input_file(c33::Bus &bus, const LiveInputRequest &request, std::uint64_t executed_steps) {
   if (request.path.empty()) {
     return;
   }
+
+  struct TapLatch {
+    std::uint64_t last_id = 0;
+    std::uint64_t press_step = 0;
+    std::uint64_t release_step = 0;
+    std::uint16_t x = 0;
+    std::uint16_t y = 0;
+    std::uint16_t width = 160;
+    std::uint16_t height = 240;
+    bool active = false;
+  };
+  static TapLatch tap_latch;
+  constexpr std::uint64_t kTapSettleSteps = 250000ull;
+  constexpr std::uint64_t kTapHoldSteps = 2500000ull;
 
   for (std::uint8_t row = 0; row < 8u; ++row) {
     for (std::uint8_t column = 0; column < 8u; ++column) {
@@ -882,11 +900,66 @@ void apply_live_input_file(c33::Bus &bus, const LiveInputRequest &request) {
 
   std::ifstream file(request.path, std::ios::in | std::ios::binary);
   if (!file) {
+    if (tap_latch.active) {
+      const auto down = executed_steps >= tap_latch.press_step && executed_steps < tap_latch.release_step;
+      bus.set_pen_input(down, tap_latch.x, tap_latch.y, tap_latch.width, tap_latch.height);
+      tap_latch.active = executed_steps < tap_latch.release_step;
+    }
     return;
   }
 
   std::string token;
+  bool saw_pen = false;
+  bool explicit_pen_down = false;
   while (file >> token) {
+    if (token.rfind("tap:", 0) == 0) {
+      const auto first = token.find(':', 4);
+      const auto second = first == std::string::npos ? std::string::npos : token.find(':', first + 1);
+      const auto third = second == std::string::npos ? std::string::npos : token.find(':', second + 1);
+      if (first == std::string::npos || second == std::string::npos) {
+        continue;
+      }
+      std::uint32_t id = 0;
+      std::uint32_t x = 0;
+      std::uint32_t y = 0;
+      std::uint32_t width = 160;
+      std::uint32_t height = 240;
+      if (!parse_u32(token.substr(4, first - 4), id) ||
+          !parse_u32(token.substr(first + 1, second - first - 1), x)) {
+        continue;
+      }
+      if (third == std::string::npos) {
+        if (!parse_u32(token.substr(second + 1), y)) {
+          continue;
+        }
+      } else {
+        const auto fourth = token.find(':', third + 1);
+        if (!parse_u32(token.substr(second + 1, third - second - 1), y)) {
+          continue;
+        }
+        if (fourth == std::string::npos) {
+          if (!parse_u32(token.substr(third + 1), width)) {
+            continue;
+          }
+        } else if (!parse_u32(token.substr(third + 1, fourth - third - 1), width) ||
+                   !parse_u32(token.substr(fourth + 1), height)) {
+          continue;
+        }
+      }
+      if (id != 0 && id != tap_latch.last_id) {
+        tap_latch.last_id = id;
+        tap_latch.active = true;
+        tap_latch.press_step = executed_steps + kTapSettleSteps;
+        tap_latch.release_step = tap_latch.press_step + kTapHoldSteps;
+        tap_latch.x = static_cast<std::uint16_t>(std::min<std::uint32_t>(x, 0xffffu));
+        tap_latch.y = static_cast<std::uint16_t>(std::min<std::uint32_t>(y, 0xffffu));
+        tap_latch.width = static_cast<std::uint16_t>(std::min<std::uint32_t>(std::max<std::uint32_t>(width, 1u), 0xffffu));
+        tap_latch.height =
+            static_cast<std::uint16_t>(std::min<std::uint32_t>(std::max<std::uint32_t>(height, 1u), 0xffffu));
+      }
+      continue;
+    }
+
     if (token.rfind("pen:", 0) == 0) {
       const auto first = token.find(':', 4);
       const auto second = first == std::string::npos ? std::string::npos : token.find(':', first + 1);
@@ -924,7 +997,10 @@ void apply_live_input_file(c33::Bus &bus, const LiveInputRequest &request) {
       }
       width = std::max<std::uint32_t>(width, 1u);
       height = std::max<std::uint32_t>(height, 1u);
-      bus.set_pen_input(down_text == "down" || down_text == "1",
+      saw_pen = true;
+      explicit_pen_down = down_text == "down" || down_text == "1";
+      tap_latch.active = false;
+      bus.set_pen_input(explicit_pen_down,
                         static_cast<std::uint16_t>(std::min<std::uint32_t>(x, 0xffffu)),
                         static_cast<std::uint16_t>(std::min<std::uint32_t>(y, 0xffffu)),
                         static_cast<std::uint16_t>(std::min<std::uint32_t>(width, 0xffffu)),
@@ -944,6 +1020,12 @@ void apply_live_input_file(c33::Bus &bus, const LiveInputRequest &request) {
     if (row < 8u && column < 8u) {
       bus.set_key_matrix(static_cast<std::uint8_t>(row), static_cast<std::uint8_t>(column), true);
     }
+  }
+
+  if (tap_latch.active && !saw_pen) {
+    const auto down = executed_steps >= tap_latch.press_step && executed_steps < tap_latch.release_step;
+    bus.set_pen_input(down, tap_latch.x, tap_latch.y, tap_latch.width, tap_latch.height);
+    tap_latch.active = executed_steps < tap_latch.release_step;
   }
 }
 
@@ -2089,10 +2171,77 @@ bool handle_printf_hook(c33::Cpu &cpu, c33::Bus &bus, std::ostream &debug_output
   return true;
 }
 
-bool request_peripheral_interrupts(c33::Cpu &cpu, const c33::Bus &bus) {
+void log_d300_gui_probe(const c33::CpuState &state, c33::Bus &bus, std::ostream &debug_output,
+                        std::uint64_t executed_steps) {
+  static constexpr std::uint32_t kFnIhlReadMouse = 0x0201d422u;
+  static constexpr std::uint32_t kFnEvtGetLwEvent = 0x02032db2u;
+  static constexpr std::uint32_t kFnGuiPostMessage = 0x020344e8u;
+  static constexpr std::uint32_t kFnGuiSendMessage = 0x02034596u;
+  static constexpr std::uint32_t kFnGuiSendNotifyMessage = 0x020345b4u;
+  static constexpr std::uint32_t kFnBtnCtrlProc = 0x0204a1c8u;
+  static constexpr std::uint32_t kBtnReleaseGetCapture = 0x0204ab04u;
+  static constexpr std::uint32_t kBtnReleaseAfterHitTest = 0x0204ab50u;
+  static constexpr std::uint32_t kBtnReleaseNotify = 0x0204ac54u;
+  static constexpr std::uint32_t kBtnReleaseReturn = 0x0204ac58u;
+  static constexpr std::uint32_t kIsPenDown = 0x000a5cb4u;
+  static constexpr std::uint32_t kGNLandscape = 0x000a6048u;
+  static constexpr std::uint32_t kMouseX = 0x000a5ca4u;
+  static constexpr std::uint32_t kMouseY = 0x000a5ca6u;
+  static constexpr std::uint32_t kMouseButtons = 0x000a5cacu;
+
+  const auto pc = state.pc;
+  if (pc != kFnIhlReadMouse && pc != kFnEvtGetLwEvent && pc != kFnGuiPostMessage &&
+      pc != kFnGuiSendMessage && pc != kFnGuiSendNotifyMessage && pc != kFnBtnCtrlProc &&
+      pc != kBtnReleaseGetCapture && pc != kBtnReleaseAfterHitTest && pc != kBtnReleaseNotify &&
+      pc != kBtnReleaseReturn) {
+    return;
+  }
+  const bool button_internal_pc = pc == kBtnReleaseGetCapture || pc == kBtnReleaseAfterHitTest ||
+                                  pc == kBtnReleaseNotify || pc == kBtnReleaseReturn;
+
+  const auto message = state.r[7];
+  const bool interesting_message =
+      message == 0x0001u || message == 0x0002u || message == 0x0004u || message == 0x000bu ||
+      message == 0x0050u || message == 0x0120u;
+  if ((pc == kFnGuiPostMessage || pc == kFnGuiSendMessage || pc == kFnGuiSendNotifyMessage ||
+       pc == kFnBtnCtrlProc) &&
+      !button_internal_pc &&
+      !interesting_message) {
+    return;
+  }
+
+  debug_output << "[d300-gui step=" << std::dec << executed_steps << " cycles=" << state.cycles << " pc=";
+  format_hex32(debug_output, pc);
+  debug_output << " r4=";
+  format_hex32(debug_output, state.r[4]);
+  debug_output << " r5=";
+  format_hex32(debug_output, state.r[5]);
+  debug_output << " r6=";
+  format_hex32(debug_output, state.r[6]);
+  debug_output << " r7=";
+  format_hex32(debug_output, state.r[7]);
+  debug_output << " r8=";
+  format_hex32(debug_output, state.r[8]);
+  debug_output << " r9=";
+  format_hex32(debug_output, state.r[9]);
+  debug_output << " mouse=(" << std::dec << bus.read16(kMouseX) << "," << bus.read16(kMouseY) << ") buttons=";
+  format_hex32(debug_output, bus.read16(kMouseButtons));
+  debug_output << " pendown=" << static_cast<unsigned>(bus.read8(kIsPenDown))
+               << " landscape=" << bus.read32(kGNLandscape) << "]\n";
+  debug_output.flush();
+}
+
+bool request_peripheral_interrupts(c33::Cpu &cpu, c33::Bus &bus) {
   bool requested = false;
   for (const auto &request : bus.interrupt_requests()) {
     requested = cpu.request_external_interrupt(request.index, request.level) || requested;
+  }
+  const auto &state = cpu.state();
+  const auto pc = state.pc & 0x0ffffffeu;
+  const bool idle_spin_at_nop = bus.fetch16(pc) == 0x0000u && bus.fetch16(pc + 2u) == 0x1effu;
+  const bool idle_spin_at_jump = pc >= 2u && bus.fetch16(pc - 2u) == 0x0000u && bus.fetch16(pc) == 0x1effu;
+  if (requested && !state.psr.ie() && (idle_spin_at_nop || idle_spin_at_jump)) {
+    cpu.state().psr.set_ie(true);
   }
   return requested;
 }
@@ -2400,6 +2549,14 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
   const auto int_flags3 = bus.read16(0x00040286u);
   const auto int_flags4 = bus.read16(0x00040288u);
   const auto int_flags5 = bus.read16(0x000402a8u);
+  const auto int_en3 = bus.read16(0x00040276u);
+  const auto int_prio70 = bus.read8(0x0004026du);
+  const auto port_input_select_high = bus.read8(0x000402c7u);
+  const auto port_input_polarity = bus.read8(0x000402c8u);
+  const auto port_input_edge = bus.read8(0x000402c9u);
+  const auto port0_data = bus.read8(0x000402d1u);
+  const auto port0_control = bus.read8(0x000402d2u);
+  const auto pen_port_data = bus.read8(0x00300020u);
   const auto lcdc_irq_high = bus.read8(0x00380011u);
   const auto lcdc_status_high = bus.read8(0x00380015u);
   const auto bpp_bits = static_cast<std::uint32_t>(mode0 & 0x0007u);
@@ -2445,6 +2602,17 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
   const auto tp_ul_y = bus.read16(kD300TpCtl + 22u);
   const auto tp_br_x = bus.read16(kD300TpCtl + 24u);
   const auto tp_br_y = bus.read16(kD300TpCtl + 26u);
+  const auto tp_step_x = bus.read32(0x0001e178u);
+  const auto tp_step_y = bus.read32(0x0001e17cu);
+  const auto rtos_cur_tsk = bus.read32(0x000a3f30u);
+  const auto rtos_cur_hndr = bus.read32(0x000a3f34u);
+  const auto rtos_int_nest = bus.read8(0x000a3f38u);
+  const auto rtos_sys_stat = bus.read8(0x000a3f39u);
+  const auto rtos_delay = bus.read8(0x000a3f3au);
+  const auto rtos_sys_sp = bus.read32(0x000a3f44u);
+  const auto rtos_cur_tsk_sp = rtos_cur_tsk != 0 ? bus.read32(rtos_cur_tsk + 16u) : 0u;
+  const auto rtos_cur_tsk_status = rtos_cur_tsk != 0 ? bus.read8(rtos_cur_tsk + 63u) : 0u;
+  const auto rtos_cur_tsk_wait = rtos_cur_tsk != 0 ? bus.read16(rtos_cur_tsk + 64u) : 0u;
   const auto ad_result = bus.read16(0x00040240u) & 0x03ffu;
   const auto ad_select = bus.read8(0x00040243u);
   const auto ad_enable = bus.read8(0x00040244u);
@@ -2501,9 +2669,29 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             "    ulY: %u,\n"
                             "    brX: %u,\n"
                             "    brY: %u,\n"
+                            "    stepX: \"%s\",\n"
+                            "    stepY: \"%s\",\n"
                             "    calibrationHint: \"%s\",\n"
                             "    targetX: %u,\n"
                             "    targetY: %u\n"
+                            "  },\n"
+                            "  touchSerial: {\n"
+                            "    lastCommand: \"%s\",\n"
+                            "    lastSample: %u,\n"
+                            "    commandBits: %u,\n"
+                            "    outputBits: %u,\n"
+                            "    dout: %s\n"
+                            "  },\n"
+                            "  rtos: {\n"
+                            "    curTsk: \"%s\",\n"
+                            "    curHndr: \"%s\",\n"
+                            "    intNest: %u,\n"
+                            "    sysStat: \"%s\",\n"
+                            "    delay: %u,\n"
+                            "    sysSp: \"%s\",\n"
+                            "    curTskSp: \"%s\",\n"
+                            "    curTskStatus: \"%s\",\n"
+                            "    curTskWait: \"%s\"\n"
                             "  },\n"
                             "  adc: {\n"
                             "    result: %u,\n"
@@ -2543,6 +2731,15 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             "    flags3: \"%s\",\n"
                             "    flags4: \"%s\",\n"
                             "    flags5: \"%s\",\n"
+                            "    enable3: \"%s\",\n"
+                            "    prio70: \"%s\",\n"
+                            "    ttbr: \"%s\",\n"
+                            "    portInputSelectHigh: \"%s\",\n"
+                            "    portInputPolarity: \"%s\",\n"
+                            "    portInputEdge: \"%s\",\n"
+                            "    port0Data: \"%s\",\n"
+                            "    port0Control: \"%s\",\n"
+                            "    penPortData: \"%s\",\n"
                             "    lcdcIrqHigh: \"%s\",\n"
                             "    lcdcStatusHigh: \"%s\"\n"
                             "  }\n"
@@ -2552,8 +2749,16 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             hex_string(state.psr.value(), 8).c_str(), hex_string(state.sp, 8).c_str(),
                             state.halted ? "true" : "false", state.faulted ? "true" : "false",
                             static_cast<unsigned long long>(unknown_total), tp_stage, tp_status, tp_adc_x, tp_adc_y,
-                            tp_log_x, tp_log_y, tp_ul_x, tp_ul_y, tp_br_x, tp_br_y, calibration_hint,
-                            calibration_target_x, calibration_target_y, ad_result, hex_string(ad_select, 2).c_str(),
+                            tp_log_x, tp_log_y, tp_ul_x, tp_ul_y, tp_br_x, tp_br_y,
+                            hex_string(tp_step_x, 8).c_str(), hex_string(tp_step_y, 8).c_str(), calibration_hint,
+                            calibration_target_x, calibration_target_y,
+                            hex_string(bus.touch_last_command(), 2).c_str(), bus.touch_last_sample(),
+                            bus.touch_command_bits(), bus.touch_output_bits(), bus.touch_dout() ? "true" : "false",
+                            hex_string(rtos_cur_tsk, 8).c_str(), hex_string(rtos_cur_hndr, 8).c_str(), rtos_int_nest,
+                            hex_string(rtos_sys_stat, 2).c_str(), rtos_delay, hex_string(rtos_sys_sp, 8).c_str(),
+                            hex_string(rtos_cur_tsk_sp, 8).c_str(), hex_string(rtos_cur_tsk_status, 2).c_str(),
+                            hex_string(rtos_cur_tsk_wait, 4).c_str(),
+                            ad_result, hex_string(ad_select, 2).c_str(),
                             hex_string(ad_enable, 2).c_str(), hex_string(ad_complete, 2).c_str(), ad_channels[0],
                             ad_channels[1], ad_channels[2], ad_channels[3], ad_channels[4], ad_channels[5],
                             ad_channels[6], ad_channels[7], save_low_power_force, save_low_power_normal,
@@ -2567,7 +2772,12 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             (mode1 & 0x4000u) != 0 ? "true" : "false", hex_string(int_flags0, 4).c_str(),
                             hex_string(int_flags1, 4).c_str(), hex_string(int_flags2, 4).c_str(),
                             hex_string(int_flags3, 4).c_str(), hex_string(int_flags4, 4).c_str(),
-                            hex_string(int_flags5, 4).c_str(), hex_string(lcdc_irq_high, 2).c_str(),
+                            hex_string(int_flags5, 4).c_str(), hex_string(int_en3, 4).c_str(),
+                            hex_string(int_prio70, 2).c_str(), hex_string(state.ttbr, 8).c_str(),
+                            hex_string(port_input_select_high, 2).c_str(), hex_string(port_input_polarity, 2).c_str(),
+                            hex_string(port_input_edge, 2).c_str(), hex_string(port0_data, 2).c_str(),
+                            hex_string(port0_control, 2).c_str(), hex_string(pen_port_data, 2).c_str(),
+                            hex_string(lcdc_irq_high, 2).c_str(),
                             hex_string(lcdc_status_high, 2).c_str()) >= 0;
   const auto close_ok = std::fclose(file) == 0;
   if (!write_ok || !close_ok) {
@@ -2748,7 +2958,7 @@ bool write_vram_image(c33::Bus &bus, const VramImageDumpRequest &dump, std::stri
       } else if (bpp == 2) {
         const auto byte = pixels[static_cast<std::size_t>(source_offset + source_pixel / 4ull)];
         const auto subpixel = static_cast<unsigned>(source_pixel & 3ull);
-        const auto shift = dump.lcdc ? (6u - subpixel * 2u) : (subpixel * 2u);
+        const auto shift = 6u - subpixel * 2u;
         index = static_cast<std::uint8_t>((byte >> shift) & 0x03u);
       } else {
         const auto byte = pixels[static_cast<std::size_t>(source_offset + source_pixel / 8ull)];
@@ -2941,7 +3151,7 @@ int main(int argc, char **argv) {
   for (const auto &key : options.matrix_keys) {
     bus.set_key_matrix(key.row, key.column, true);
   }
-  apply_live_input_file(bus, options.live_input);
+  apply_live_input_file(bus, options.live_input, 0);
 
   std::string error;
   if (!options.elf_path.empty()) {
@@ -3054,6 +3264,7 @@ int main(int argc, char **argv) {
   std::uint64_t key1_wake_release_step = 0;
   std::uint64_t live_input_next_step = options.live_input.interval;
   std::uint64_t peripheral_cycle_accum = 0;
+  bool loader_poweridle_return_after_interrupt = false;
   if (options.trace_tail != 0) {
     trace_tail.reserve(options.trace_tail);
   }
@@ -3070,7 +3281,7 @@ int main(int argc, char **argv) {
   std::map<std::uint64_t, std::uint64_t> wait_skip_log_counts;
   while (executed_steps < options.steps && !cpu.state().faulted) {
     if (!options.live_input.path.empty() && executed_steps >= live_input_next_step) {
-      apply_live_input_file(bus, options.live_input);
+      apply_live_input_file(bus, options.live_input, executed_steps);
       live_input_next_step = executed_steps + options.live_input.interval;
     }
     if (matrix_keys_active && options.matrix_key_release_steps != 0 &&
@@ -3095,7 +3306,7 @@ int main(int argc, char **argv) {
         break;
       }
       if (!options.live_input.path.empty()) {
-        apply_live_input_file(bus, options.live_input);
+        apply_live_input_file(bus, options.live_input, executed_steps);
       }
       if (options.force_gui_timer && force_gui_timer_armed) {
         force_gui_timer(bus);
@@ -3119,6 +3330,13 @@ int main(int argc, char **argv) {
       peripheral_cycle_accum = 0;
       log_memory_watch_changes(bus, options.memory_watches, memory_watch_snapshots, *debug_output, executed_steps,
                                cpu.state().pc, bus.fetch16(cpu.state().pc), "halt-peripherals", cpu.state());
+      if (cpu.state().halt_mode == c33::HaltMode::Halt &&
+          ((bus.read8(0x00040190u) & 0x08u) != 0 || cpu.state().pc == 0x0000005cu) &&
+          bus.interrupt_requests().empty()) {
+        cpu.state().halted = false;
+        cpu.state().halt_mode = c33::HaltMode::None;
+        continue;
+      }
       const bool requested_interrupt = request_peripheral_interrupts(cpu, bus);
       if (requested_interrupt && !cpu.state().psr.ie()) {
         // Epson firmware uses HALT inside PowerIdle; let a pending wake source enter its ISR
@@ -3143,7 +3361,8 @@ int main(int argc, char **argv) {
         }
         if (should_stop_on_pc(cpu.state().pc, options.stop_pcs) ||
             should_stop_on_pc_hit(cpu.state().pc, options.stop_pc_hits, stop_pc_hit_counts) ||
-            (options.has_pc_outside_range && pc_outside_armed && !pc_in_range(cpu.state().pc, options.pc_outside_range)) ||
+            (options.has_pc_outside_range && pc_outside_armed && !pc_in_range(cpu.state().pc, options.pc_outside_range) &&
+             !(options.emulate_loader_poweridle && cpu.state().pc < 0x00000400u)) ||
             (options.has_pc_inside_range && pc_inside_armed && pc_in_range(cpu.state().pc, options.pc_inside_range) &&
              (!options.has_pc_inside_after_hit || cpu.state().pc != options.pc_inside_after_hit))) {
           break;
@@ -3155,6 +3374,51 @@ int main(int argc, char **argv) {
     }
 
     const auto pc = cpu.state().pc;
+    if (options.emulate_loader_poweridle && pc < 0x00000400u) {
+      auto &state = cpu.state();
+      bus.advance_peripherals(options.peripheral_quantum);
+      const bool requested_interrupt = request_peripheral_interrupts(cpu, bus);
+      if (requested_interrupt) {
+        if (pc == 0x00000004u) {
+          loader_poweridle_return_after_interrupt = true;
+        }
+        state.psr.set_ie(true);
+        if (debug_output != nullptr && (executed_steps & 0xfffffu) == 0) {
+          *debug_output << "[loader-service " << (pc == 0x00000004u ? "PowerIdle" : "Idle")
+                        << " interrupt step=" << std::dec << executed_steps << " cycles=" << state.cycles << "]\n";
+        }
+      } else if (pc != 0x00000004u) {
+        state.ext.clear();
+        state.delay.clear();
+        state.halt_mode = c33::HaltMode::None;
+        state.halted = false;
+        state.cycles += 4u;
+        continue;
+      } else if (!loader_poweridle_return_after_interrupt) {
+        state.ext.clear();
+        state.delay.clear();
+        state.halt_mode = c33::HaltMode::None;
+        state.halted = false;
+        state.cycles += 4u;
+        continue;
+      } else {
+      loader_poweridle_return_after_interrupt = false;
+      const auto return_pc = bus.read32(state.sp);
+      state.sp += 4u;
+      state.pc = return_pc & 0x0ffffffeu;
+      state.ext.clear();
+      state.delay.clear();
+      state.halt_mode = c33::HaltMode::None;
+      state.halted = false;
+      state.cycles += 4u;
+      if (debug_output != nullptr && (executed_steps & 0xfffffu) == 0) {
+        *debug_output << "[loader-service PowerIdle step=" << std::dec << executed_steps << " cycles="
+                      << state.cycles << " return=0x" << std::hex << std::setw(8) << std::setfill('0')
+                      << state.pc << std::setfill(' ') << "]\n";
+      }
+      continue;
+      }
+    }
     if (pc == 0x02120c78u) {
       force_gui_timer_armed = true;
     }
@@ -3184,13 +3448,15 @@ int main(int argc, char **argv) {
         should_stop_on_pc_hit(pc, options.stop_pc_hits, stop_pc_hit_counts)) {
       break;
     }
-    if (options.has_pc_outside_range && pc_outside_armed && !pc_in_range(pc, options.pc_outside_range)) {
+    if (options.has_pc_outside_range && pc_outside_armed && !pc_in_range(pc, options.pc_outside_range) &&
+        !(options.emulate_loader_poweridle && pc < 0x00000400u)) {
       break;
     }
     if (options.has_pc_inside_range && pc_inside_armed && pc_in_range(pc, options.pc_inside_range) &&
         (!options.has_pc_inside_after_hit || pc != options.pc_inside_after_hit)) {
       break;
     }
+    log_d300_gui_probe(cpu.state(), bus, *debug_output, executed_steps);
     if (should_stop_on_pc(pc, options.printf_hook_pcs)) {
       const auto op = bus.fetch16(pc);
       if (options.trace || options.trace_tail != 0) {

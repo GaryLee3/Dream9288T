@@ -13,7 +13,6 @@ constexpr std::uint32_t kPort2Data = 0x000402d9u;
 constexpr std::uint32_t kPort2Ext = 0x000402dau;
 constexpr std::uint32_t kAreaAccess = 0x00048131u;
 constexpr std::uint32_t kPenPortData = 0x00300020u;
-constexpr std::uint8_t kPenDownMask = 0x20u;
 constexpr std::uint32_t kP51Data = 0x00300022u;
 constexpr std::uint32_t kP34P35Function = 0x00300047u;
 constexpr std::uint32_t kP51Function = 0x0030004au;
@@ -274,23 +273,29 @@ void Bus::set_pen_input(bool down, std::uint16_t x, std::uint16_t y,
     }
     const auto clamped = std::min<std::uint32_t>(value, static_cast<std::uint32_t>(limit - 1u));
     const auto denominator = std::max<std::uint32_t>(1u, static_cast<std::uint32_t>(limit - 1u));
-    return static_cast<std::uint16_t>((clamped * 1023u + denominator / 2u) / denominator);
+    return static_cast<std::uint16_t>((clamped * 1023u) / denominator);
   };
 
-  const auto raw_x = down ? scale(x, width) : static_cast<std::uint16_t>(0x03ffu);
-  const auto raw_y = down ? scale(y, height) : static_cast<std::uint16_t>(0x03ffu);
-  ad_values_[1] = raw_x;
-  ad_values_[2] = raw_y;
-  ad_values_[3] = raw_x;
-  ad_values_[4] = raw_y;
-  pen_raw_x_ = raw_x;
-  pen_raw_y_ = raw_y;
-  update_ad_result_register(ad_active_channel_);
+  if (down) {
+    const auto raw_x = scale(x, width);
+    const auto raw_y = scale(y, height);
+    ad_values_[1] = raw_x;
+    ad_values_[2] = raw_y;
+    ad_values_[3] = raw_x;
+    ad_values_[4] = raw_y;
+    pen_raw_x_ = raw_x;
+    pen_raw_y_ = raw_y;
+    update_ad_result_register(ad_active_channel_);
+  }
 
+  const auto was_down = pen_down_;
   pen_down_ = down;
   complete_ad_conversion();
-  if (down) {
+  if (down && !was_down) {
     set_interrupt_flag(0x00040287u, 0x10u);
+    if (port_input_previous_.size() > 6u) {
+      port_input_previous_[6] = port_input_sample(6u);
+    }
   }
   input_interrupts_dirty_ = true;
 }
@@ -314,9 +319,6 @@ std::uint32_t Bus::ttbr() const {
 }
 
 void Bus::advance_peripherals(std::uint64_t cycles) {
-  if (pen_down_) {
-    set_interrupt_flag(0x00040287u, 0x10u);
-  }
   if (input_interrupts_dirty_) {
     update_input_interrupts();
     input_interrupts_dirty_ = false;
@@ -335,9 +337,6 @@ void Bus::advance_peripherals(std::uint64_t cycles) {
 }
 
 void Bus::advance_sleep_wakeup(std::uint64_t cycles) {
-  if (pen_down_) {
-    set_interrupt_flag(0x00040287u, 0x10u);
-  }
   if (input_interrupts_dirty_) {
     update_input_interrupts();
     input_interrupts_dirty_ = false;
@@ -675,6 +674,10 @@ Bus::Region Bus::region_for(std::uint32_t address, std::size_t width, std::size_
   if (is_handled_io8(address)) {
     return Region::Unknown;
   }
+  if (in_region(kInternalVramBase, vram_.size())) {
+    offset = address - kInternalVramBase;
+    return Region::Vram;
+  }
   if (in_region(kRamBase, ram_.size())) {
     offset = address - kRamBase;
     return Region::Ram;
@@ -685,10 +688,6 @@ Bus::Region Bus::region_for(std::uint32_t address, std::size_t width, std::size_
     if (offset <= ram_.size() - width) {
       return Region::Ram;
     }
-  }
-  if (in_region(kInternalVramBase, vram_.size())) {
-    offset = address - kInternalVramBase;
-    return Region::Vram;
   }
   if (in_region(kExternalSdramBase, sdram_.size())) {
     offset = address - kExternalSdramBase;
@@ -866,8 +865,6 @@ std::uint8_t Bus::read_io8(std::uint32_t address) {
     return area_access_;
   case kPenPortData: {
     auto raw = extended_io_regs_[kPenPortData - kExtendedIoRegsBase];
-    raw = pen_down_ ? static_cast<std::uint8_t>(raw | kPenDownMask)
-                    : static_cast<std::uint8_t>(raw & ~kPenDownMask);
     return touch_dout_ ? static_cast<std::uint8_t>(raw | 0x10u)
                        : static_cast<std::uint8_t>(raw & ~0x10u);
   }
@@ -1704,13 +1701,15 @@ void Bus::update_touch_serial_from_ports(std::uint8_t pen_port, std::uint8_t por
       ++touch_command_bits_;
       if (touch_command_bits_ == 8u) {
         if (touch_command_ == 0x90u || touch_command_ == 0x93u) {
-          touch_shift_ = pen_raw_x_;
+          touch_shift_ = static_cast<std::uint16_t>(0x03ffu - (pen_raw_y_ & 0x03ffu));
         } else if (touch_command_ == 0xd0u || touch_command_ == 0xd3u) {
-          touch_shift_ = pen_raw_y_;
+          touch_shift_ = pen_raw_x_;
         } else {
           touch_shift_ = 0x03ffu;
         }
-        touch_shift_ = static_cast<std::uint16_t>((touch_shift_ & 0x03ffu) << 2u);
+        touch_last_command_ = touch_command_;
+        touch_last_sample_ = static_cast<std::uint16_t>(touch_shift_ & 0x03ffu);
+        touch_shift_ = static_cast<std::uint16_t>(touch_last_sample_ << 2u);
         touch_output_bits_ = 12u;
         touch_ignore_clocks_ = 1u;
       }
@@ -1835,6 +1834,9 @@ bool Bus::port_input_sample(std::size_t factor) const {
     }
     return bit(p3, factor - 4u);
   case 2:
+    if (factor == 6u) {
+      return !pen_down_;
+    }
     return bit(p0, factor);
   default:
     return bit(p2, factor);
