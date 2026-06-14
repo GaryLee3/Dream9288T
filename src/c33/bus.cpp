@@ -57,6 +57,14 @@ constexpr std::uint32_t kIdmaRegsEnd = 0x00048206u;
 constexpr std::uint32_t kHsdmaTriggerSetupBase = 0x00040298u;
 constexpr std::uint32_t kHsdmaSoftwareTrigger = 0x0004029au;
 constexpr std::uint32_t kUsbRegsBase = 0x01000000u;
+constexpr std::uint32_t kSpiRegsBase = 0x003a0000u;
+constexpr std::uint32_t kSpiDataRead = kSpiRegsBase + 0x00u;
+constexpr std::uint32_t kSpiDataWrite = kSpiRegsBase + 0x02u;
+constexpr std::uint32_t kSpiControl = kSpiRegsBase + 0x04u;
+constexpr std::uint32_t kSpiDelay = kSpiRegsBase + 0x08u;
+constexpr std::uint32_t kSpiStatus = kSpiRegsBase + 0x0au;
+constexpr std::uint8_t kSpiStatusRxFull = 0x04u;
+constexpr std::uint8_t kSpiStatusTxEmpty = 0x10u;
 constexpr std::uint32_t kNandCeSelect = 0x00300100u;
 constexpr std::uint32_t kNandEccReady = 0x00300101u;
 constexpr std::uint32_t kNandEccEnable = 0x00300102u;
@@ -292,9 +300,9 @@ void Bus::set_pen_input(bool down, std::uint16_t x, std::uint16_t y,
   pen_down_ = down;
   complete_ad_conversion();
   if (down && !was_down) {
-    set_interrupt_flag(0x00040287u, 0x10u);
-    if (port_input_previous_.size() > 6u) {
-      port_input_previous_[6] = port_input_sample(6u);
+    set_interrupt_flag(0x00040287u, 0x1cu);
+    for (std::size_t factor = 4u; factor <= 6u && factor < port_input_previous_.size(); ++factor) {
+      port_input_previous_[factor] = port_input_sample(factor);
     }
   }
   input_interrupts_dirty_ = true;
@@ -705,6 +713,9 @@ Bus::Region Bus::region_for(std::uint32_t address, std::size_t width, std::size_
 }
 
 bool Bus::is_handled_io8(std::uint32_t address) const {
+  if (address >= kSpiRegsBase && address <= kSpiStatus + 1u) {
+    return true;
+  }
   if (address >= kSdramRegsBase && address < kSdramRegsBase + sdram_regs_.size()) {
     return true;
   }
@@ -756,6 +767,9 @@ bool Bus::is_handled_io8(std::uint32_t address) const {
 }
 
 std::uint8_t Bus::read_io8(std::uint32_t address) {
+  if (address >= kSpiRegsBase && address <= kSpiStatus + 1u) {
+    return read_spi8(address);
+  }
   if (address >= kSdramRegsBase && address < kSdramRegsBase + sdram_regs_.size()) {
     const auto offset = static_cast<std::size_t>(address - kSdramRegsBase);
     if (offset == kSdramSelfRefreshHigh) {
@@ -961,6 +975,10 @@ std::uint8_t Bus::read_io8(std::uint32_t address) {
 }
 
 void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
+  if (address >= kSpiRegsBase && address <= kSpiStatus + 1u) {
+    write_spi8(address, value);
+    return;
+  }
   if (address >= kSdramRegsBase && address < kSdramRegsBase + sdram_regs_.size()) {
     const auto offset = static_cast<std::size_t>(address - kSdramRegsBase);
     if (offset == 0) {
@@ -1306,6 +1324,12 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
     }
     if (address >= kExtendedIoRegsBase && address < kExtendedIoRegsBase + extended_io_regs_.size()) {
       extended_io_regs_[address - kExtendedIoRegsBase] = value;
+      if (address == kPenPortData) {
+        const bool cs_high = (value & 0x02u) != 0;
+        if (cs_high) {
+          reset_vs1003_spi_transaction();
+        }
+      }
       if (address >= kFifoSerialTxd0 && address < kFifoSerialTxEnd) {
         serial_output_.push_back({static_cast<std::uint8_t>(4u + (address - kFifoSerialTxd0)), value});
       }
@@ -1834,7 +1858,7 @@ bool Bus::port_input_sample(std::size_t factor) const {
     }
     return bit(p3, factor - 4u);
   case 2:
-    if (factor == 6u) {
+    if (factor >= 4u && factor <= 6u) {
       return !pen_down_;
     }
     return bit(p0, factor);
@@ -1901,6 +1925,99 @@ void Bus::update_sleep_level_wakeup_interrupts() {
       set_interrupt_flag(0x00040280u, mask);
     } else {
       set_interrupt_flag(0x00040287u, static_cast<std::uint8_t>(1u << (factor - 2u)));
+    }
+  }
+}
+
+std::uint8_t Bus::read_spi8(std::uint32_t address) {
+  switch (address) {
+  case kSpiDataRead: {
+    if (spi_rx_fifo_.empty()) {
+      return 0x00u;
+    }
+    const auto value = spi_rx_fifo_.front();
+    spi_rx_fifo_.erase(spi_rx_fifo_.begin());
+    return value;
+  }
+  case kSpiDataRead + 1u:
+    return 0x00u;
+  case kSpiStatus:
+  case kSpiStatus + 1u:
+    return static_cast<std::uint8_t>(kSpiStatusTxEmpty | kSpiStatusRxFull);
+  default:
+    return 0x00u;
+  }
+}
+
+void Bus::write_spi8(std::uint32_t address, std::uint8_t value) {
+  switch (address) {
+  case kSpiDataWrite:
+    vs1003_spi_write_byte(value);
+    return;
+  case kSpiControl:
+  case kSpiControl + 1u:
+  case kSpiDelay:
+  case kSpiDelay + 1u:
+  default:
+    return;
+  }
+}
+
+void Bus::reset_vs1003_spi_transaction() {
+  vs1003_spi_command_ = 0;
+  vs1003_spi_index_ = 0;
+  vs1003_spi_phase_ = 0;
+  vs1003_spi_read_phase_ = 0;
+  vs1003_spi_read_value_ = 0;
+}
+
+void Bus::vs1003_spi_write_byte(std::uint8_t value) {
+  const auto port = extended_io_regs_[kPenPortData - kExtendedIoRegsBase];
+  const bool sci_selected = (port & 0x02u) == 0;
+  if (!sci_selected) {
+    return;
+  }
+
+  if (vs1003_spi_phase_ == 0) {
+    vs1003_spi_command_ = value;
+    vs1003_spi_phase_ = 1;
+    return;
+  }
+  if (vs1003_spi_phase_ == 1) {
+    vs1003_spi_index_ = static_cast<std::uint8_t>(value & 0x0fu);
+    vs1003_spi_phase_ = 2;
+    if (vs1003_spi_command_ == 0x03u) {
+      if (vs1003_spi_index_ == 8u || vs1003_spi_index_ == 9u) {
+        vs1003_spi_read_value_ = 0x0000u;
+      } else {
+        vs1003_spi_read_value_ = vs1003_sci_regs_[vs1003_spi_index_];
+      }
+      vs1003_spi_read_phase_ = 0;
+    }
+    return;
+  }
+
+  if (vs1003_spi_command_ == 0x02u) {
+    if (vs1003_spi_phase_ == 2) {
+      vs1003_spi_read_value_ = static_cast<std::uint16_t>(value) << 8u;
+      vs1003_spi_phase_ = 3;
+      return;
+    }
+    if (vs1003_spi_phase_ == 3) {
+      vs1003_spi_read_value_ = static_cast<std::uint16_t>(vs1003_spi_read_value_ | value);
+      vs1003_sci_regs_[vs1003_spi_index_] = vs1003_spi_read_value_;
+      vs1003_spi_phase_ = 4;
+      return;
+    }
+  }
+
+  if (vs1003_spi_command_ == 0x03u) {
+    const auto response = vs1003_spi_read_phase_ == 0
+                              ? static_cast<std::uint8_t>((vs1003_spi_read_value_ >> 8u) & 0xffu)
+                              : static_cast<std::uint8_t>(vs1003_spi_read_value_ & 0xffu);
+    spi_rx_fifo_.push_back(response);
+    if (vs1003_spi_read_phase_ < 2u) {
+      ++vs1003_spi_read_phase_;
     }
   }
 }

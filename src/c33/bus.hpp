@@ -68,6 +68,9 @@ public:
   [[nodiscard]] std::uint8_t touch_command_bits() const { return touch_command_bits_; }
   [[nodiscard]] std::uint8_t touch_output_bits() const { return touch_output_bits_; }
   [[nodiscard]] bool touch_dout() const { return touch_dout_; }
+  [[nodiscard]] bool pen_down() const { return pen_down_; }
+  [[nodiscard]] std::uint16_t pen_raw_x() const { return pen_raw_x_; }
+  [[nodiscard]] std::uint16_t pen_raw_y() const { return pen_raw_y_; }
   void clear_serial_output();
 
   [[nodiscard]] std::uint16_t fetch16(std::uint32_t address);
@@ -145,6 +148,10 @@ private:
   void refresh_key_input_match_latches();
   void update_input_interrupts();
   void update_sleep_level_wakeup_interrupts();
+  [[nodiscard]] std::uint8_t read_spi8(std::uint32_t address);
+  void write_spi8(std::uint32_t address, std::uint8_t value);
+  void reset_vs1003_spi_transaction();
+  void vs1003_spi_write_byte(std::uint8_t value);
   void advance_timer16(std::size_t timer, std::uint64_t cycles);
   void advance_timer8(std::size_t timer, std::uint64_t cycles);
   void advance_clock_timer(std::uint64_t cycles);
@@ -216,6 +223,13 @@ private:
   std::uint8_t touch_output_bits_ = 0;
   std::uint8_t touch_ignore_clocks_ = 0;
   bool touch_dout_ = false;
+  std::array<std::uint16_t, 0x10> vs1003_sci_regs_{};
+  std::uint8_t vs1003_spi_command_ = 0;
+  std::uint8_t vs1003_spi_index_ = 0;
+  std::uint8_t vs1003_spi_phase_ = 0;
+  std::uint8_t vs1003_spi_read_phase_ = 0;
+  std::uint16_t vs1003_spi_read_value_ = 0;
+  std::vector<std::uint8_t> spi_rx_fifo_;
   bool input_interrupts_dirty_ = true;
   std::array<std::uint64_t, 6> timer16_cycle_accum_{};
   std::array<std::uint64_t, 6> timer8_cycle_accum_{};

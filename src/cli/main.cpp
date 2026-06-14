@@ -82,6 +82,11 @@ struct StopPcHitRequest {
   std::uint64_t count = 1;
 };
 
+struct StopRegisterValueRequest {
+  std::uint8_t reg = 0xffu;
+  std::uint32_t value = 0;
+};
+
 constexpr std::array<std::uint8_t, 64> kDream9288TKeyCodes = {
     0x71, 0x73, 0x39, 0x00, 0x3f, 0x24, 0x09, 0x3b,
     0x02, 0x10, 0x00, 0x00, 0x6f, 0x25, 0x0a, 0x74,
@@ -143,12 +148,15 @@ struct Options {
   bool emulate_loader_poweridle = false;
   bool force_dt2_tp_calibration_ok = false;
   bool force_d300_tp_calibration_ok = false;
+  bool uart_log_pc = false;
+  bool disable_power_on_music = false;
   std::vector<MemoryDumpRequest> memory_dumps;
   std::vector<BinaryMemoryDumpRequest> binary_memory_dumps;
   std::vector<MemoryDumpRequest> memory_watches;
   std::vector<MatrixKeyRequest> matrix_keys;
   std::vector<std::uint32_t> stop_pcs;
   std::vector<StopPcHitRequest> stop_pc_hits;
+  std::vector<StopRegisterValueRequest> stop_register_values;
   std::vector<std::uint32_t> printf_hook_pcs;
   std::string debug_output_path;
   std::string uart_log_path;
@@ -250,7 +258,8 @@ void usage() {
   std::cerr << "usage: c33emu [--steps N] [--trace] [--trace-tail N] [--coverage] [--state-json]\n"
                "              [--dump-mem ADDR:LEN] [--dump-bin ADDR:LEN FILE]\n"
                "              [--ram-size N] [--sdram-size N] [--max-unknown-accesses N]\n"
-                "              [--stop-on-unknown-access] [--stop-on-pc ADDR] [--stop-on-pc-hit ADDR COUNT]\n"
+               "              [--stop-on-unknown-access] [--stop-on-pc ADDR] [--stop-on-pc-hit ADDR COUNT]\n"
+               "              [--stop-on-reg-value REG VALUE] (REG 0-15, or -1 for any GPR)\n"
                "              [--stop-on-pc-outside ADDR:LEN] [--stop-on-pc-outside-after ADDR]\n"
                "              [--stop-on-pc-inside ADDR:LEN] [--stop-on-pc-inside-after ADDR]\n"
                "              [--watch-mem ADDR:LEN]\n"
@@ -272,9 +281,10 @@ void usage() {
               "              [--force-lcdc-240x160-2bpp] [--force-lcdc-160x240-2bpp]\n"
               "              [--force-lcdc-screen-start VALUE]\n"
               "              [--bootloader-lcdc-240x160-2bpp]\n"
+              "              [--disable-power-on-music]\n"
               "              [--emulate-loader-poweridle]\n"
               "              [--matrix-key ROW:COL] [--matrix-key-code CODE] [--matrix-key-release-steps STEPS]\n"
-               "              [--hook-printf ADDR] [--debug-output FILE] [--uart-log FILE]\n"
+              "              [--hook-printf ADDR] [--debug-output FILE] [--uart-log FILE] [--uart-log-pc]\n"
                "              [--load-nand-raw-boot ADDR FILE PAGE] [--nand-dump FILE] [rom.bin]\n";
 }
 
@@ -402,6 +412,8 @@ bool parse_args(int argc, char **argv, Options &options) {
     } else if (arg == "--bootloader-lcdc-240x160-2bpp") {
       options.bootloader_lcdc_240x160_2bpp = true;
       options.force_lcdc_240x160_2bpp = true;
+    } else if (arg == "--disable-power-on-music") {
+      options.disable_power_on_music = true;
     } else if (arg == "--emulate-loader-poweridle") {
       options.emulate_loader_poweridle = true;
     } else if (arg == "--wake-key1-release-steps") {
@@ -442,6 +454,17 @@ bool parse_args(int argc, char **argv, Options &options) {
       }
       request.pc &= 0x0ffffffeu;
       options.stop_pc_hits.push_back(request);
+    } else if (arg == "--stop-on-reg-value") {
+      StopRegisterValueRequest request;
+      std::uint32_t reg = 0;
+      if (++i >= argc || !parse_u32(argv[i], reg) || (reg != 0xffffffffu && reg >= 16u)) {
+        return false;
+      }
+      if (++i >= argc || !parse_u32(argv[i], request.value)) {
+        return false;
+      }
+      request.reg = reg == 0xffffffffu ? 0xffu : static_cast<std::uint8_t>(reg);
+      options.stop_register_values.push_back(request);
     } else if (arg == "--hook-printf") {
       std::uint32_t pc = 0;
       if (++i >= argc || !parse_u32(argv[i], pc)) {
@@ -458,6 +481,8 @@ bool parse_args(int argc, char **argv, Options &options) {
         return false;
       }
       options.uart_log_path = argv[i];
+    } else if (arg == "--uart-log-pc") {
+      options.uart_log_pc = true;
     } else if (arg == "--stop-on-pc-outside") {
       if (++i >= argc || !parse_address_range(argv[i], options.pc_outside_range)) {
         return false;
@@ -2604,6 +2629,23 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
   const auto tp_br_y = bus.read16(kD300TpCtl + 26u);
   const auto tp_step_x = bus.read32(0x0001e178u);
   const auto tp_step_y = bus.read32(0x0001e17cu);
+  const auto tp9288_stage = bus.read8(0x0229230cu);
+  const auto tp9288_status = bus.read8(0x0229230du);
+  const auto tp9288_cal_x = bus.read16(0x0229230eu);
+  const auto tp9288_cal_y = bus.read16(0x02292310u);
+  const auto tp9288_adc_x = bus.read16(0x02292312u);
+  const auto tp9288_adc_y = bus.read16(0x02292314u);
+  std::array<std::uint8_t, 32> tp9288_raw{};
+  for (std::uint32_t i = 0; i < tp9288_raw.size(); ++i) {
+    tp9288_raw[i] = bus.read8(0x02292308u + i);
+  }
+  const auto tp_timer3_psc = bus.read8(0x0004014au);
+  const auto tp_timer3_cmpa = bus.read16(0x00048198u);
+  const auto tp_timer3_cmpb = bus.read16(0x0004819au);
+  const auto tp_timer3_count = bus.read16(0x0004819cu);
+  const auto tp_timer3_ctl = bus.read8(0x0004819eu);
+  const auto tp_timer3_flags = bus.read8(0x00040283u);
+  const auto tp_timer3_enable = bus.read8(0x00040273u);
   const auto rtos_cur_tsk = bus.read32(0x000a3f30u);
   const auto rtos_cur_hndr = bus.read32(0x000a3f34u);
   const auto rtos_int_nest = bus.read8(0x000a3f38u);
@@ -2676,11 +2718,33 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             "    targetY: %u\n"
                             "  },\n"
                             "  touchSerial: {\n"
+                            "    penDown: %s,\n"
+                            "    rawX: %u,\n"
+                            "    rawY: %u,\n"
                             "    lastCommand: \"%s\",\n"
                             "    lastSample: %u,\n"
                             "    commandBits: %u,\n"
                             "    outputBits: %u,\n"
                             "    dout: %s\n"
+                            "  },\n"
+                            "  touch9288: {\n"
+                            "    stage: %u,\n"
+                            "    status: %u,\n"
+                            "    calX: %u,\n"
+                            "    calY: %u,\n"
+                            "    adcX: %u,\n"
+                            "    adcY: %u,\n"
+                            "    rawBase: \"0x02292308\",\n"
+                            "    raw: [%u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u, %u],\n"
+                            "    timer3: {\n"
+                            "      psc: \"%s\",\n"
+                            "      cmpA: %u,\n"
+                            "      cmpB: %u,\n"
+                            "      count: %u,\n"
+                            "      ctl: \"%s\",\n"
+                            "      flags: \"%s\",\n"
+                            "      enable: \"%s\"\n"
+                            "    }\n"
                             "  },\n"
                             "  rtos: {\n"
                             "    curTsk: \"%s\",\n"
@@ -2752,8 +2816,19 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             tp_log_x, tp_log_y, tp_ul_x, tp_ul_y, tp_br_x, tp_br_y,
                             hex_string(tp_step_x, 8).c_str(), hex_string(tp_step_y, 8).c_str(), calibration_hint,
                             calibration_target_x, calibration_target_y,
+                            bus.pen_down() ? "true" : "false", bus.pen_raw_x(), bus.pen_raw_y(),
                             hex_string(bus.touch_last_command(), 2).c_str(), bus.touch_last_sample(),
                             bus.touch_command_bits(), bus.touch_output_bits(), bus.touch_dout() ? "true" : "false",
+                            tp9288_stage, tp9288_status, tp9288_cal_x, tp9288_cal_y, tp9288_adc_x, tp9288_adc_y,
+                            tp9288_raw[0], tp9288_raw[1], tp9288_raw[2], tp9288_raw[3], tp9288_raw[4],
+                            tp9288_raw[5], tp9288_raw[6], tp9288_raw[7], tp9288_raw[8], tp9288_raw[9],
+                            tp9288_raw[10], tp9288_raw[11], tp9288_raw[12], tp9288_raw[13], tp9288_raw[14],
+                            tp9288_raw[15], tp9288_raw[16], tp9288_raw[17], tp9288_raw[18], tp9288_raw[19],
+                            tp9288_raw[20], tp9288_raw[21], tp9288_raw[22], tp9288_raw[23], tp9288_raw[24],
+                            tp9288_raw[25], tp9288_raw[26], tp9288_raw[27], tp9288_raw[28], tp9288_raw[29],
+                            tp9288_raw[30], tp9288_raw[31], hex_string(tp_timer3_psc, 2).c_str(), tp_timer3_cmpa,
+                            tp_timer3_cmpb, tp_timer3_count, hex_string(tp_timer3_ctl, 2).c_str(),
+                            hex_string(tp_timer3_flags, 2).c_str(), hex_string(tp_timer3_enable, 2).c_str(),
                             hex_string(rtos_cur_tsk, 8).c_str(), hex_string(rtos_cur_hndr, 8).c_str(), rtos_int_nest,
                             hex_string(rtos_sys_stat, 2).c_str(), rtos_delay, hex_string(rtos_sys_sp, 8).c_str(),
                             hex_string(rtos_cur_tsk_sp, 8).c_str(), hex_string(rtos_cur_tsk_status, 2).c_str(),
@@ -3096,7 +3171,8 @@ void force_gui_paint(c33::Bus &bus) {
   bus.write32(kDesktopMsgQueue, bus.read32(kDesktopMsgQueue) | kQsPaint);
 }
 
-bool drain_uart_log(c33::Bus &bus, std::ostream *uart_log, std::uint8_t &current_channel, bool &line_start) {
+bool drain_uart_log(c33::Bus &bus, std::ostream *uart_log, std::uint8_t &current_channel, bool &line_start,
+                    bool include_pc, std::uint32_t pc) {
   if (uart_log == nullptr || bus.serial_output().empty()) {
     return true;
   }
@@ -3107,6 +3183,10 @@ bool drain_uart_log(c33::Bus &bus, std::ostream *uart_log, std::uint8_t &current
       }
       current_channel = byte.channel;
       *uart_log << "[uart" << static_cast<unsigned>(current_channel) << "] ";
+      if (include_pc) {
+        *uart_log << "[pc=0x" << std::hex << std::setw(8) << std::setfill('0') << pc << std::dec
+                  << std::setfill(' ') << "] ";
+      }
       line_start = false;
     }
     if (byte.value == '\r') {
@@ -3376,6 +3456,9 @@ int main(int argc, char **argv) {
     const auto pc = cpu.state().pc;
     if (options.emulate_loader_poweridle && pc < 0x00000400u) {
       auto &state = cpu.state();
+      if (!options.live_input.path.empty()) {
+        apply_live_input_file(bus, options.live_input, executed_steps);
+      }
       bus.advance_peripherals(options.peripheral_quantum);
       const bool requested_interrupt = request_peripheral_interrupts(cpu, bus);
       if (requested_interrupt) {
@@ -3767,7 +3850,8 @@ int main(int argc, char **argv) {
             request_peripheral_interrupts(cpu, bus);
           }
         }
-        if (!drain_uart_log(bus, uart_log, uart_log_channel, uart_log_line_start)) {
+        if (!drain_uart_log(bus, uart_log, uart_log_channel, uart_log_line_start, options.uart_log_pc,
+                            cpu.state().pc)) {
           std::cerr << "failed to write UART log: " << options.uart_log_path << "\n";
           return 1;
         }
@@ -3784,11 +3868,14 @@ int main(int argc, char **argv) {
                   << c33::disassemble_basic(op) << "\n";
       }
     }
+    if (options.disable_power_on_music && pc == 0x020fb406u && cpu.state().r[4] == 0x02198f7cu) {
+      cpu.state().r[0] = 0;
+    }
     const auto unknown_before = unknown_total();
     const auto cycles_before = cpu.state().cycles;
     const auto result = cpu.step();
     executed_steps += 1;
-    if (!drain_uart_log(bus, uart_log, uart_log_channel, uart_log_line_start)) {
+    if (!drain_uart_log(bus, uart_log, uart_log_channel, uart_log_line_start, options.uart_log_pc, result.pc)) {
       std::cerr << "failed to write UART log: " << options.uart_log_path << "\n";
       return 1;
     }
@@ -3824,6 +3911,25 @@ int main(int argc, char **argv) {
       return 1;
     }
     if (options.stop_on_unknown_access && unknown_total() != unknown_before) {
+      break;
+    }
+    bool stop_on_register_value = false;
+    for (const auto &request : options.stop_register_values) {
+      if (request.reg == 0xffu) {
+        for (const auto value : cpu.state().r) {
+          if (value == request.value) {
+            stop_on_register_value = true;
+            break;
+          }
+        }
+      } else if (cpu.state().r[request.reg] == request.value) {
+        stop_on_register_value = true;
+      }
+      if (stop_on_register_value) {
+        break;
+      }
+    }
+    if (stop_on_register_value) {
       break;
     }
 

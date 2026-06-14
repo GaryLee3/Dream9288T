@@ -49,7 +49,7 @@
 
     main {
       display: grid;
-      grid-template-columns: 1fr 300px;
+      grid-template-columns: 1fr 320px;
       min-height: 0;
     }
 
@@ -57,7 +57,9 @@
       min-width: 0;
       min-height: 0;
       display: grid;
-      place-items: center;
+      align-content: center;
+      justify-items: center;
+      gap: 16px;
       padding: 18px;
       background:
         linear-gradient(45deg, #dedfd9 25%, transparent 25%),
@@ -181,7 +183,8 @@
       gap: 6px;
     }
 
-    .key {
+    .key,
+    .kbd-key {
       min-height: 28px;
       display: grid;
       place-items: center;
@@ -192,11 +195,86 @@
       font-family: Consolas, "Cascadia Mono", monospace;
     }
 
-    .key.down {
+    .key.down,
+    .kbd-key.down {
       background: #d9ece0;
       border-color: #4c9a68;
       color: #0e5d2d;
       font-weight: 700;
+    }
+
+    .kbd-key.disabled {
+      cursor: default;
+      opacity: 0.62;
+      background: #e0e3dc;
+    }
+
+    .keyboard-panel {
+      width: min(100%, 980px);
+      display: grid;
+      gap: 8px;
+      padding: 10px;
+      border: 1px solid #c3c8bb;
+      border-radius: 8px;
+      background: #eef0ea;
+      box-shadow: 0 8px 20px rgb(0 0 0 / 10%);
+    }
+
+    .top-buttons,
+    .keyboard-row {
+      display: grid;
+      gap: 5px;
+    }
+
+    .top-buttons {
+      grid-template-columns: repeat(6, minmax(54px, 1fr));
+      max-width: 520px;
+      justify-self: end;
+    }
+
+    .keyboard-row.k12 {
+      grid-template-columns: repeat(12, minmax(42px, 1fr));
+    }
+
+    .keyboard-row.k11 {
+      grid-template-columns: repeat(11, minmax(42px, 1fr));
+    }
+
+    .keyboard-row.k9 {
+      grid-template-columns: 1.55fr repeat(7, 1fr) 1.35fr;
+    }
+
+    .keyboard-row.k8 {
+      grid-template-columns: repeat(4, 1fr) 2fr 3fr repeat(2, 1fr);
+    }
+
+    .kbd-key {
+      min-height: 40px;
+      padding: 3px 4px;
+      background: linear-gradient(#f9faf7, #d5d9cf);
+      color: #141812;
+      cursor: pointer;
+      user-select: none;
+      text-align: center;
+      font-size: 13px;
+      line-height: 1.1;
+    }
+
+    .kbd-key small {
+      display: block;
+      color: #5a6255;
+      font-size: 10px;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      line-height: 1.1;
+    }
+
+    .kbd-key.round {
+      min-height: 36px;
+      border-radius: 999px;
+    }
+
+    .kbd-key.wide {
+      min-height: 44px;
     }
 
     .input-state {
@@ -258,6 +336,16 @@
         border-left: 0;
         border-top: 1px solid #d5d8cf;
       }
+
+      .keyboard-panel {
+        overflow-x: auto;
+        justify-self: stretch;
+      }
+
+      .top-buttons,
+      .keyboard-row {
+        min-width: 720px;
+      }
     }
   </style>
 </head>
@@ -270,6 +358,81 @@
     <section class="viewport">
       <div class="screen-wrap">
         <img id="screen" src="stage/live_lcdc.bmp" alt="LCDC framebuffer preview">
+      </div>
+      <div class="keyboard-panel" aria-label="9288T keyboard matrix">
+        <div class="top-buttons">
+          <div class="kbd-key round disabled">开始<small>GPIO?</small></div>
+          <div class="kbd-key round disabled">翻译<small>GPIO?</small></div>
+          <div class="kbd-key round disabled">朗文<small>GPIO?</small></div>
+          <div class="kbd-key round disabled">考场<small>GPIO?</small></div>
+          <div class="kbd-key round disabled">灯光<small>GPIO?</small></div>
+          <div class="kbd-key round disabled">Power<small>GPIO?</small></div>
+        </div>
+        <div class="keyboard-row k12">
+          <div class="kbd-key" data-matrix="0:0">MP3<small>R0:C0</small></div>
+          <div class="kbd-key" data-matrix="1:0">1<small>R1:C0</small></div>
+          <div class="kbd-key" data-matrix="2:0">2<small>R2:C0</small></div>
+          <div class="kbd-key" data-matrix="3:0">3<small>R3:C0</small></div>
+          <div class="kbd-key" data-matrix="4:0">4<small>R4:C0</small></div>
+          <div class="kbd-key" data-matrix="5:0">5<small>R5:C0</small></div>
+          <div class="kbd-key" data-matrix="6:0">6<small>R6:C0</small></div>
+          <div class="kbd-key" data-matrix="7:0">7<small>R7:C0</small></div>
+          <div class="kbd-key" data-matrix="0:6">8<small>R0:C6</small></div>
+          <div class="kbd-key" data-matrix="1:6">9<small>R1:C6</small></div>
+          <div class="kbd-key" data-matrix="2:6">0<small>R2:C6</small></div>
+          <div class="kbd-key" data-matrix="1:4">发音<small>R1:C4</small></div>
+        </div>
+        <div class="keyboard-row k12">
+          <div class="kbd-key" data-matrix="0:1">朗读<small>R0:C1</small></div>
+          <div class="kbd-key" data-matrix="1:1">Q<small>R1:C1</small></div>
+          <div class="kbd-key" data-matrix="2:1">W<small>R2:C1</small></div>
+          <div class="kbd-key" data-matrix="3:1">E<small>R3:C1</small></div>
+          <div class="kbd-key" data-matrix="4:1">R<small>R4:C1</small></div>
+          <div class="kbd-key" data-matrix="5:1">T<small>R5:C1</small></div>
+          <div class="kbd-key" data-matrix="6:1">Y<small>R6:C1</small></div>
+          <div class="kbd-key" data-matrix="7:1">U<small>R7:C1</small></div>
+          <div class="kbd-key" data-matrix="4:6">I<small>R4:C6</small></div>
+          <div class="kbd-key" data-matrix="5:6">O<small>R5:C6</small></div>
+          <div class="kbd-key" data-matrix="6:6">P<small>R6:C6</small></div>
+          <div class="kbd-key" data-matrix="1:7">音量<small>R1:C7</small></div>
+        </div>
+        <div class="keyboard-row k11">
+          <div class="kbd-key wide" data-matrix="0:2">空格<small>R0:C2</small></div>
+          <div class="kbd-key" data-matrix="2:2">A<small>R2:C2</small></div>
+          <div class="kbd-key" data-matrix="3:2">S<small>R3:C2</small></div>
+          <div class="kbd-key" data-matrix="4:2">D<small>R4:C2</small></div>
+          <div class="kbd-key" data-matrix="5:2">F<small>R5:C2</small></div>
+          <div class="kbd-key" data-matrix="6:2">G<small>R6:C2</small></div>
+          <div class="kbd-key" data-matrix="7:2">H<small>R7:C2</small></div>
+          <div class="kbd-key" data-matrix="0:5">J<small>R0:C5</small></div>
+          <div class="kbd-key" data-matrix="1:5">K<small>R1:C5</small></div>
+          <div class="kbd-key" data-matrix="2:5">L<small>R2:C5</small></div>
+          <div class="kbd-key" data-matrix="2:4">▲<small>R2:C4</small></div>
+        </div>
+        <div class="keyboard-row k9">
+          <div class="kbd-key wide" data-matrix="3:5">Shift<small>R3:C5</small></div>
+          <div class="kbd-key" data-matrix="6:5">字体<small>R6:C5</small></div>
+          <div class="kbd-key" data-matrix="3:3">Z<small>R3:C3</small></div>
+          <div class="kbd-key" data-matrix="4:3">X<small>R4:C3</small></div>
+          <div class="kbd-key" data-matrix="5:3">C<small>R5:C3</small></div>
+          <div class="kbd-key" data-matrix="6:3">V<small>R6:C3</small></div>
+          <div class="kbd-key" data-matrix="7:3">B<small>R7:C3</small></div>
+          <div class="kbd-key" data-matrix="4:5">N<small>R4:C5</small></div>
+          <div class="kbd-key" data-matrix="5:5">M<small>R5:C5</small></div>
+          <div class="kbd-key" data-matrix="7:6">↑<small>R7:C6</small></div>
+          <div class="kbd-key" data-matrix="2:7">▼<small>R2:C7</small></div>
+        </div>
+        <div class="keyboard-row k8">
+          <div class="kbd-key" data-matrix="7:7">目录<small>R7:C7</small></div>
+          <div class="kbd-key" data-matrix="7:5">删除<small>R7:C5</small></div>
+          <div class="kbd-key" data-matrix="2:3">输入法<small>R2:C3</small></div>
+          <div class="kbd-key" data-matrix="4:4">帮助<small>R4:C4</small></div>
+          <div class="kbd-key wide" data-matrix="0:7">跳出<small>R0:C7</small></div>
+          <div class="kbd-key wide" data-matrix="5:4">输入<small>R5:C4</small></div>
+          <div class="kbd-key" data-matrix="3:7">←<small>R3:C7</small></div>
+          <div class="kbd-key" data-matrix="7:4">↓<small>R7:C4</small></div>
+          <div class="kbd-key" data-matrix="4:7">→<small>R4:C7</small></div>
+        </div>
       </div>
     </section>
     <aside>
@@ -307,15 +470,6 @@
       </dl>
       <div class="keys">
         <div>Input</div>
-        <div class="key-grid">
-          <div class="key" data-key="ArrowUp">Up</div>
-          <div class="key" data-key="ArrowDown">Down</div>
-          <div class="key" data-key="ArrowLeft">Left</div>
-          <div class="key" data-key="ArrowRight">Right</div>
-          <div class="key" data-key="ShiftLeft">Shift</div>
-          <div class="key" data-key="Enter">Enter</div>
-          <div class="key" data-key="Escape">Esc</div>
-        </div>
         <div id="inputState" class="input-state">keys: -</div>
       </div>
       <div class="uart-log">
@@ -346,7 +500,7 @@
     const calibration = document.getElementById("calibration");
     const lcdc = document.getElementById("lcdc");
     const vram = document.getElementById("vram");
-    const keyNodes = Array.from(document.querySelectorAll(".key"));
+    const keyNodes = Array.from(document.querySelectorAll("[data-matrix]"));
     const inputState = document.getElementById("inputState");
     const uartText = document.getElementById("uartText");
 
@@ -363,27 +517,64 @@
     const releaseTimers = new Map();
     const keyReleaseDelayMs = 1200;
     const keyMap = new Map([
-      ["ArrowUp", "7:3"],
-      ["KeyW", "7:3"],
-      ["Numpad8", "7:3"],
+      ["Digit1", "1:0"],
+      ["Digit2", "2:0"],
+      ["Digit3", "3:0"],
+      ["Digit4", "4:0"],
+      ["Digit5", "5:0"],
+      ["Digit6", "6:0"],
+      ["Digit7", "7:0"],
+      ["Digit8", "0:6"],
+      ["Digit9", "1:6"],
+      ["Digit0", "2:6"],
+      ["KeyQ", "1:1"],
+      ["KeyW", "2:1"],
+      ["KeyE", "3:1"],
+      ["KeyR", "4:1"],
+      ["KeyT", "5:1"],
+      ["KeyY", "6:1"],
+      ["KeyU", "7:1"],
+      ["KeyI", "4:6"],
+      ["KeyO", "5:6"],
+      ["KeyP", "6:6"],
+      ["KeyA", "2:2"],
+      ["KeyS", "3:2"],
+      ["KeyD", "4:2"],
+      ["KeyF", "5:2"],
+      ["KeyG", "6:2"],
+      ["KeyH", "7:2"],
+      ["KeyJ", "0:5"],
+      ["KeyK", "1:5"],
+      ["KeyL", "2:5"],
+      ["KeyZ", "3:3"],
+      ["KeyX", "4:3"],
+      ["KeyC", "5:3"],
+      ["KeyV", "6:3"],
+      ["KeyB", "7:3"],
+      ["KeyN", "4:5"],
+      ["KeyM", "5:5"],
+      ["Space", "0:2"],
+      ["Enter", "5:4"],
+      ["NumpadEnter", "5:4"],
+      ["Escape", "4:4"],
+      ["Backspace", "7:5"],
+      ["Delete", "7:5"],
+      ["ShiftLeft", "3:5"],
+      ["ShiftRight", "3:5"],
+      ["ArrowUp", "7:6"],
+      ["Numpad8", "7:6"],
       ["ArrowDown", "7:4"],
-      ["KeyS", "7:4"],
       ["Numpad2", "7:4"],
-      ["ArrowLeft", "7:5"],
-      ["KeyA", "7:5"],
-      ["Numpad4", "7:5"],
-      ["ArrowRight", "7:6"],
-      ["KeyD", "7:6"],
-      ["Numpad6", "7:6"],
-      ["ShiftLeft", "0:7"],
-      ["ShiftRight", "0:7"],
-      ["ControlLeft", "0:7"],
-      ["ControlRight", "0:7"],
-      ["KeyZ", "0:7"],
-      ["Enter", "1:6"],
-      ["Space", "1:6"],
-      ["KeyX", "1:6"],
-      ["Escape", "0:6"]
+      ["ArrowLeft", "3:7"],
+      ["Numpad4", "3:7"],
+      ["ArrowRight", "4:7"],
+      ["Numpad6", "4:7"],
+      ["F1", "0:7"],
+      ["F2", "0:1"],
+      ["F3", "2:4"],
+      ["F4", "3:4"],
+      ["F5", "0:4"],
+      ["F6", "3:6"]
     ]);
 
     function withTimestamp(path) {
@@ -504,15 +695,12 @@
     }
 
     function matrixText() {
-      return Array.from(new Set(Array.from(pressed, code => keyMap.get(code)).filter(Boolean))).join(" ");
+      return Array.from(pressed).join(" ");
     }
 
     function updateKeyUi() {
       for (const node of keyNodes) {
-        const code = node.dataset.key;
-        const matrix = keyMap.get(code);
-        const down = Array.from(pressed).some(active => keyMap.get(active) === matrix);
-        node.classList.toggle("down", down);
+        node.classList.toggle("down", pressed.has(node.dataset.matrix));
       }
       const penText = pen.down ? ` pen: ${pen.x},${pen.y}` : "";
       inputState.textContent = `keys: ${matrixText() || "-"}${penText}`;
@@ -546,40 +734,41 @@
     }
 
     function handleKey(event, isDown) {
-      if (!keyMap.has(event.code)) {
+      const matrix = keyMap.get(event.code);
+      if (!matrix) {
         return;
       }
       event.preventDefault();
       if (isDown) {
-        clearTimeout(releaseTimers.get(event.code));
-        releaseTimers.delete(event.code);
-        pressed.add(event.code);
+        clearTimeout(releaseTimers.get(matrix));
+        releaseTimers.delete(matrix);
+        pressed.add(matrix);
         updateKeyUi();
         sendInput(true);
       } else {
-        clearTimeout(releaseTimers.get(event.code));
-        releaseTimers.set(event.code, setTimeout(() => {
-          pressed.delete(event.code);
-          releaseTimers.delete(event.code);
+        clearTimeout(releaseTimers.get(matrix));
+        releaseTimers.set(matrix, setTimeout(() => {
+          pressed.delete(matrix);
+          releaseTimers.delete(matrix);
           updateKeyUi();
           sendInput(true);
         }, keyReleaseDelayMs));
       }
     }
 
-    function pressCode(code) {
-      clearTimeout(releaseTimers.get(code));
-      releaseTimers.delete(code);
-      pressed.add(code);
+    function pressMatrix(matrix) {
+      clearTimeout(releaseTimers.get(matrix));
+      releaseTimers.delete(matrix);
+      pressed.add(matrix);
       updateKeyUi();
       sendInput(true);
       app.focus();
     }
 
-    function releaseCode(code) {
-      clearTimeout(releaseTimers.get(code));
-      pressed.delete(code);
-      releaseTimers.delete(code);
+    function releaseMatrix(matrix) {
+      clearTimeout(releaseTimers.get(matrix));
+      pressed.delete(matrix);
+      releaseTimers.delete(matrix);
       updateKeyUi();
       sendInput(true);
       app.focus();
@@ -671,20 +860,20 @@
     window.addEventListener("keydown", event => handleKey(event, true), true);
     window.addEventListener("keyup", event => handleKey(event, false), true);
     for (const node of keyNodes) {
-      const code = node.dataset.key;
+      const matrix = node.dataset.matrix;
       node.addEventListener("pointerdown", event => {
         event.preventDefault();
         node.setPointerCapture(event.pointerId);
-        pressCode(code);
+        pressMatrix(matrix);
       });
       node.addEventListener("pointerup", event => {
         event.preventDefault();
-        releaseCode(code);
+        releaseMatrix(matrix);
       });
-      node.addEventListener("pointercancel", () => releaseCode(code));
+      node.addEventListener("pointercancel", () => releaseMatrix(matrix));
       node.addEventListener("pointerleave", event => {
         if (event.buttons) {
-          releaseCode(code);
+          releaseMatrix(matrix);
         }
       });
     }
