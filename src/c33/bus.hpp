@@ -3,7 +3,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <iosfwd>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace c33 {
@@ -33,12 +35,17 @@ public:
   static constexpr std::uint32_t kRomBase = 0x00c00000u;
   static constexpr std::uint32_t kInternalVramBase = 0x003c0000u;
   static constexpr std::uint32_t kInternalVramSize = 40u * 1024u;
+  static constexpr std::uint32_t kExternalLowBase = 0x01000100u;
   static constexpr std::uint32_t kExternalSdramBase = 0x02000000u;
 
   explicit Bus(std::size_t ram_size = kRamSize);
 
   void set_rom(std::vector<std::uint8_t> rom);
   void set_nand_dump(std::vector<std::uint8_t> dump);
+  void set_nand_dump_base_offset(std::uint32_t offset);
+  void set_nand_dump_base_start(std::uint32_t offset);
+  void set_nand_dump_base_end(std::uint32_t offset);
+  void set_nand_trace(std::ostream *trace);
   void set_sdram_size(std::size_t size);
   void set_unknown_access_limit(std::size_t limit);
   void clear_unknown_accesses();
@@ -57,6 +64,8 @@ public:
   [[nodiscard]] std::vector<std::uint8_t> &vram() { return vram_; }
   [[nodiscard]] const std::vector<std::uint8_t> &sdram() const { return sdram_; }
   [[nodiscard]] std::vector<std::uint8_t> &sdram() { return sdram_; }
+  [[nodiscard]] const std::vector<std::uint8_t> &external_low() const { return external_low_; }
+  [[nodiscard]] std::vector<std::uint8_t> &external_low() { return external_low_; }
   [[nodiscard]] const std::vector<std::uint8_t> &rom() const { return rom_; }
   [[nodiscard]] const std::vector<UnknownAccess> &unknown_accesses() const { return unknown_accesses_; }
   [[nodiscard]] std::uint64_t suppressed_unknown_access_count() const { return suppressed_unknown_access_count_; }
@@ -71,6 +80,33 @@ public:
   [[nodiscard]] bool pen_down() const { return pen_down_; }
   [[nodiscard]] std::uint16_t pen_raw_x() const { return pen_raw_x_; }
   [[nodiscard]] std::uint16_t pen_raw_y() const { return pen_raw_y_; }
+  void set_current_pc(std::uint32_t value) { current_pc_ = value; }
+  [[nodiscard]] std::uint64_t vram_write_bytes() const { return vram_write_bytes_; }
+  [[nodiscard]] std::uint64_t vram_non_ff_write_bytes() const { return vram_non_ff_write_bytes_; }
+  [[nodiscard]] std::uint32_t last_vram_write_pc() const { return last_vram_write_pc_; }
+  [[nodiscard]] std::uint32_t last_vram_write_address() const { return last_vram_write_address_; }
+  [[nodiscard]] std::uint8_t last_vram_write_value() const { return last_vram_write_value_; }
+  [[nodiscard]] std::uint64_t hsdma_run_count() const { return hsdma_run_count_; }
+  [[nodiscard]] std::uint32_t last_hsdma_pc() const { return last_hsdma_pc_; }
+  [[nodiscard]] std::uint32_t last_hsdma_source() const { return last_hsdma_source_; }
+  [[nodiscard]] std::uint32_t last_hsdma_dest() const { return last_hsdma_dest_; }
+  [[nodiscard]] std::uint64_t last_hsdma_bytes() const { return last_hsdma_bytes_; }
+  [[nodiscard]] std::uint32_t nand_read_offset() const { return nand_read_offset_; }
+  [[nodiscard]] std::uint32_t nand_current_row() const { return nand_current_row_; }
+  [[nodiscard]] std::uint64_t nand_effective_offset() const { return nand_effective_offset_; }
+  [[nodiscard]] std::uint32_t nand_remap_score() const { return nand_remap_score_; }
+  [[nodiscard]] std::uint32_t last_hsdma_nand_offset_start() const { return last_hsdma_nand_offset_start_; }
+  [[nodiscard]] std::uint32_t last_hsdma_nand_offset_end() const { return last_hsdma_nand_offset_end_; }
+  [[nodiscard]] std::uint64_t last_hsdma_nand_effective_start() const { return last_hsdma_nand_effective_start_; }
+  [[nodiscard]] std::uint64_t last_hsdma_nand_effective_end() const { return last_hsdma_nand_effective_end_; }
+  [[nodiscard]] const std::array<std::uint8_t, 8> &last_hsdma_nand_bytes() const { return last_hsdma_nand_bytes_; }
+  [[nodiscard]] std::uint64_t nand_direct_read_serial() const { return nand_direct_read_serial_; }
+  [[nodiscard]] std::uint32_t nand_direct_read_offset_start() const { return nand_direct_read_offset_start_; }
+  [[nodiscard]] std::uint32_t nand_direct_read_offset_end() const { return nand_direct_read_offset_end_; }
+  [[nodiscard]] std::uint64_t nand_direct_read_effective_start() const { return nand_direct_read_effective_start_; }
+  [[nodiscard]] std::uint64_t nand_direct_read_effective_end() const { return nand_direct_read_effective_end_; }
+  [[nodiscard]] std::uint8_t nand_direct_read_preview_count() const { return nand_direct_read_preview_count_; }
+  [[nodiscard]] const std::array<std::uint8_t, 8> &nand_direct_read_bytes() const { return nand_direct_read_bytes_; }
   void clear_serial_output();
 
   [[nodiscard]] std::uint16_t fetch16(std::uint32_t address);
@@ -110,6 +146,7 @@ private:
   [[nodiscard]] bool should_auto_trigger_hsdma_on_enable(std::size_t channel) const;
   [[nodiscard]] std::uint8_t nand_byte_at(std::uint32_t physical_offset) const;
   [[nodiscard]] std::uint8_t nand_ecc_parity_byte(std::uint32_t address) const;
+  void trace_nand_read(const char *kind, std::uint32_t row, std::uint32_t column, std::uint32_t physical_offset);
   void update_nand_read_offset();
   void update_nand_random_read_offset();
   void update_nand_spare_read_offset();
@@ -162,6 +199,7 @@ private:
                         std::uint8_t request_mask = 0, std::uint32_t enable_address = 0,
                         std::uint8_t enable_mask = 0);
   void log_unknown(UnknownAccess::Kind kind, std::uint32_t address, std::uint32_t value = 0);
+  void note_vram_write(std::uint32_t address, std::uint8_t value);
 
   std::vector<std::uint8_t> ram_;
   std::vector<std::uint8_t> vram_;
@@ -169,6 +207,38 @@ private:
   std::vector<std::uint8_t> external_low_;
   std::vector<std::uint8_t> rom_;
   std::vector<std::uint8_t> nand_dump_;
+  mutable std::unordered_map<std::uint32_t, std::uint64_t> nand_resource_page_map_;
+  mutable std::vector<std::uint16_t> nand_ftl_block_map_;
+  mutable bool nand_ftl_block_map_ready_ = false;
+  std::uint32_t nand_dump_base_offset_ = 0;
+  std::uint32_t nand_dump_base_start_ = 0;
+  std::uint32_t nand_dump_base_end_ = 0xffffffffu;
+  mutable std::uint64_t nand_effective_offset_ = 0;
+  mutable std::uint32_t nand_remap_score_ = 0;
+  std::ostream *nand_trace_ = nullptr;
+  std::uint32_t current_pc_ = 0;
+  std::uint64_t vram_write_bytes_ = 0;
+  std::uint64_t vram_non_ff_write_bytes_ = 0;
+  std::uint32_t last_vram_write_pc_ = 0;
+  std::uint32_t last_vram_write_address_ = 0;
+  std::uint8_t last_vram_write_value_ = 0;
+  std::uint64_t hsdma_run_count_ = 0;
+  std::uint32_t last_hsdma_pc_ = 0;
+  std::uint32_t last_hsdma_source_ = 0;
+  std::uint32_t last_hsdma_dest_ = 0;
+  std::uint64_t last_hsdma_bytes_ = 0;
+  std::uint32_t last_hsdma_nand_offset_start_ = 0;
+  std::uint32_t last_hsdma_nand_offset_end_ = 0;
+  std::uint64_t last_hsdma_nand_effective_start_ = 0;
+  std::uint64_t last_hsdma_nand_effective_end_ = 0;
+  std::array<std::uint8_t, 8> last_hsdma_nand_bytes_{};
+  std::uint64_t nand_direct_read_serial_ = 0;
+  std::uint32_t nand_direct_read_offset_start_ = 0;
+  std::uint32_t nand_direct_read_offset_end_ = 0;
+  std::uint64_t nand_direct_read_effective_start_ = 0;
+  std::uint64_t nand_direct_read_effective_end_ = 0;
+  std::uint8_t nand_direct_read_preview_count_ = 0;
+  std::array<std::uint8_t, 8> nand_direct_read_bytes_{};
   std::uint32_t nand_read_offset_ = 0;
   std::uint32_t nand_current_row_ = 0;
   std::array<std::uint8_t, 5> nand_address_{};

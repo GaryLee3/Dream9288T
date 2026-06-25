@@ -352,8 +352,14 @@ void Cpu::advance_repeat(std::uint32_t executed_pc) {
 }
 
 void Cpu::enter_trap(std::uint8_t vector) {
+  const auto saved_psr = state_.psr.value();
+  if (!state_.psr.mo() && state_.ssp != 0) {
+    state_.usp = state_.sp;
+    state_.sp = state_.ssp;
+    state_.psr.set_mo(true);
+  }
   push32(state_.pc);
-  push32(state_.psr.value());
+  push32(saved_psr);
   state_.psr.set_ie(false);
   state_.halt_mode = HaltMode::None;
   state_.halted = false;
@@ -364,6 +370,46 @@ void Cpu::enter_trap(std::uint8_t vector) {
 void Cpu::enter_maskable_interrupt(std::uint8_t vector, std::uint8_t level) {
   enter_trap(vector);
   state_.psr.set_il(level);
+}
+
+void Cpu::restore_stack_mode_after_psr_change(const Psr &old_psr) {
+  if (old_psr.mo() == state_.psr.mo()) {
+    return;
+  }
+  if (state_.psr.mo()) {
+    state_.usp = state_.sp;
+    if (state_.ssp != 0) {
+      state_.sp = state_.ssp;
+    }
+  } else {
+    state_.ssp = state_.sp;
+    if (state_.usp != 0) {
+      state_.sp = state_.usp;
+    }
+  }
+}
+
+void Cpu::repair_interrupt_return_frame() {
+  const auto is_plausible_psr = [](std::uint32_t value) {
+    return (value & ~Psr::kVisibleMask) == 0;
+  };
+  const auto is_plausible_pc = [](std::uint32_t value) {
+    const auto pc = align_pc(value);
+    if (pc == 0 || pc >= 0x0ffff000u) {
+      return false;
+    }
+    return (pc >= Bus::kExternalSdramBase && pc < 0x03000000u) || pc < 0x00040000u;
+  };
+
+  for (std::uint32_t offset = 0; offset <= 32u; offset += 4u) {
+    const auto psr = bus_.read32(state_.sp + offset);
+    const auto pc = bus_.read32(state_.sp + offset + 4u);
+    if (!is_plausible_psr(psr) || !is_plausible_pc(pc)) {
+      continue;
+    }
+    state_.sp += offset;
+    return;
+  }
 }
 
 bool Cpu::accept_pending_external_interrupt() {
@@ -702,8 +748,15 @@ StepResult Cpu::execute_class0(std::uint32_t pc, std::uint16_t op) {
       if (reg != 0) {
         return undefined(pc, op, "invalid reti encoding");
       }
-      state_.psr.set_value(pop32());
-      state_.pc = align_pc(pop32());
+      repair_interrupt_return_frame();
+      {
+        const auto old_psr = state_.psr;
+        const auto new_psr = pop32();
+        const auto new_pc = pop32();
+        state_.psr.set_value(new_psr);
+        state_.pc = align_pc(new_pc);
+        restore_stack_mode_after_psr_change(old_psr);
+      }
       state_.cycles += 4;
       return {true, pc, op, {}};
 
@@ -727,8 +780,15 @@ StepResult Cpu::execute_class0(std::uint32_t pc, std::uint16_t op) {
       return {true, pc, op, {}};
 
     case 0b11011:
-      state_.psr.set_value(pop32());
-      state_.pc = align_pc(pop32());
+      repair_interrupt_return_frame();
+      {
+        const auto old_psr = state_.psr;
+        const auto new_psr = pop32();
+        const auto new_pc = pop32();
+        state_.psr.set_value(new_psr);
+        state_.pc = align_pc(new_pc);
+        restore_stack_mode_after_psr_change(old_psr);
+      }
       state_.cycles += 4;
       return {true, pc, op, {}};
 
@@ -2148,8 +2208,12 @@ std::uint32_t Cpu::read_special(std::uint8_t reg) const {
 void Cpu::write_special(std::uint8_t reg, std::uint32_t value) {
   switch (reg & 0x0fu) {
   case 0:
+  {
+    const auto old_psr = state_.psr;
     state_.psr.set_value(value);
+    restore_stack_mode_after_psr_change(old_psr);
     break;
+  }
   case 1:
     state_.sp = value;
     break;

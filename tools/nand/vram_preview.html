@@ -69,6 +69,34 @@
       font-size: 18px;
     }
 
+    .title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    button {
+      min-height: 32px;
+      padding: 5px 10px;
+      border: 1px solid #aeb5a5;
+      border-radius: 6px;
+      background: #ffffff;
+      color: #151713;
+      font: inherit;
+      font-weight: 650;
+      cursor: pointer;
+    }
+
+    button:hover {
+      background: #edf1e9;
+    }
+
+    button:disabled {
+      cursor: wait;
+      opacity: 0.65;
+    }
+
     dl {
       display: grid;
       grid-template-columns: 92px 1fr;
@@ -128,10 +156,15 @@
     </div>
   </main>
   <aside>
-    <h1>C33 VRAM</h1>
+    <div class="title-row">
+      <h1>C33 VRAM</h1>
+      <button id="resetButton" type="button">Reset</button>
+    </div>
     <dl>
       <dt>State</dt>
       <dd><span id="state" class="badge">Waiting</span></dd>
+      <dt>Control</dt>
+      <dd id="control">-</dd>
       <dt>PC</dt>
       <dd id="pc">-</dd>
       <dt>Cycles</dt>
@@ -149,6 +182,8 @@
   <script>
     const img = document.getElementById("screen");
     const state = document.getElementById("state");
+    const resetButton = document.getElementById("resetButton");
+    const control = document.getElementById("control");
     const pc = document.getElementById("pc");
     const cycles = document.getElementById("cycles");
     const steps = document.getElementById("steps");
@@ -179,8 +214,26 @@
       text(cycles, number(data.cycles));
       text(steps, number(data.executedSteps));
       text(unknown, number(data.unknownAccesses));
-      if (data.lcdc) {
-        text(frame, `${data.lcdc.width}x${data.lcdc.height} ${data.lcdc.bpp}bpp`);
+      text(frame, "240x160 2bpp @ 0x003c0000");
+    }
+
+    async function resetEmulator() {
+      resetButton.disabled = true;
+      text(control, "resetting...");
+      try {
+        const response = await fetch("/reset", { method: "POST", cache: "no-store" });
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const data = await response.json();
+        text(control, data.pid ? `reset pid ${data.pid}` : "reset");
+        refresh();
+      } catch (error) {
+        text(control, `reset failed`);
+      } finally {
+        setTimeout(() => {
+          resetButton.disabled = false;
+        }, 600);
       }
     }
 
@@ -198,6 +251,7 @@
 
     refresh();
     setInterval(refresh, 500);
+    resetButton.addEventListener("click", resetEmulator);
   </script>
 </body>
 </html>

@@ -1,6 +1,7 @@
 #include "c33/bus.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <iomanip>
 #include <sstream>
 #include <utility>
@@ -74,8 +75,13 @@ constexpr std::uint32_t kNandEccParityEnd = 0x00300109u;
 constexpr std::uint32_t kNandDataAddress = 0x04000000u;
 constexpr std::uint32_t kNandPageDataSize = 2048u;
 constexpr std::uint32_t kNandPageSpareSize = 64u;
+constexpr std::uint32_t kNandPageSize = kNandPageDataSize + kNandPageSpareSize;
+constexpr std::uint32_t kNandSectorsPerPage = 4u;
+constexpr std::uint32_t kNandRowsPerFtlBlock = 64u;
+constexpr std::uint32_t kNandSectorsPerFtlBlock = kNandRowsPerFtlBlock * kNandSectorsPerPage;
+constexpr std::uint32_t kNandSystemReservedBytes = 0x00500000u;
 constexpr std::uint32_t kRamMirrorEnd = 0x00030000u;
-constexpr std::uint32_t kExternalLowBase = kUsbRegsBase + 0x100u;
+constexpr std::uint32_t kExternalLowBase = Bus::kExternalLowBase;
 constexpr std::uint32_t kExternalLowSize = Bus::kExternalSdramBase - kExternalLowBase;
 constexpr std::uint32_t kSdramRegsBase = 0x003a0200u;
 constexpr std::size_t kSdramSelfRefreshLow = 0x06u;
@@ -131,6 +137,10 @@ constexpr std::uint32_t kFifoSerialTxEnd = 0x00300210u;
 constexpr std::uint8_t kSerialStatusErrorMask = 0x1cu;
 constexpr std::uint8_t kSerialStatusTdbEmpty = 0x02u;
 constexpr std::uint8_t kSerialIrdaMask = 0x1fu;
+
+std::uint8_t serial_ready_status(std::uint8_t value) {
+  return static_cast<std::uint8_t>((value & ~kSerialStatusErrorMask) | kSerialStatusTdbEmpty);
+}
 
 std::uint8_t normalize_usb_join(std::uint8_t value) {
   value &= 0x0fu;
@@ -202,6 +212,9 @@ Bus::Bus(std::size_t ram_size) : ram_(ram_size, 0), vram_(kInternalVramSize, 0) 
   peripheral_regs_[kPort3Data - kPeripheralRegsBase] = 0x3f;
   peripheral_regs_[kPortInputPolarity - kPeripheralRegsBase] = 0xff;
   peripheral_regs_[kPortInputEdgeLevel - kPeripheralRegsBase] = 0xff;
+  for (const auto base : {kSerialBase0, kSerialBase1, kSerialBase2, kSerialBase3}) {
+    peripheral_regs_[base + 2u - kPeripheralRegsBase] = kSerialStatusTdbEmpty;
+  }
   refresh_key_input_match_latches();
   for (std::size_t factor = 0; factor < port_input_previous_.size(); ++factor) {
     port_input_previous_[factor] = port_input_sample(factor);
@@ -215,6 +228,9 @@ void Bus::set_rom(std::vector<std::uint8_t> rom) {
 
 void Bus::set_nand_dump(std::vector<std::uint8_t> dump) {
   nand_dump_ = std::move(dump);
+  nand_resource_page_map_.clear();
+  nand_ftl_block_map_.clear();
+  nand_ftl_block_map_ready_ = false;
   nand_read_offset_ = 0;
   nand_current_row_ = 0;
   nand_address_.fill(0);
@@ -222,6 +238,31 @@ void Bus::set_nand_dump(std::vector<std::uint8_t> dump) {
   nand_id_index_ = 0;
   nand_mode_ = NandMode::Idle;
   reset_nand_ecc();
+}
+
+void Bus::set_nand_dump_base_offset(std::uint32_t offset) {
+  nand_dump_base_offset_ = offset;
+  nand_resource_page_map_.clear();
+  nand_ftl_block_map_.clear();
+  nand_ftl_block_map_ready_ = false;
+}
+
+void Bus::set_nand_dump_base_start(std::uint32_t offset) {
+  nand_dump_base_start_ = offset;
+  nand_resource_page_map_.clear();
+  nand_ftl_block_map_.clear();
+  nand_ftl_block_map_ready_ = false;
+}
+
+void Bus::set_nand_dump_base_end(std::uint32_t offset) {
+  nand_dump_base_end_ = offset;
+  nand_resource_page_map_.clear();
+  nand_ftl_block_map_.clear();
+  nand_ftl_block_map_ready_ = false;
+}
+
+void Bus::set_nand_trace(std::ostream *trace) {
+  nand_trace_ = trace;
 }
 
 void Bus::set_sdram_size(std::size_t size) {
@@ -571,6 +612,7 @@ void Bus::write8(std::uint32_t address, std::uint8_t value) {
     return;
   case Region::Vram:
     vram_[offset] = value;
+    note_vram_write(address, value);
     return;
   case Region::Sdram:
     sdram_[offset] = value;
@@ -599,6 +641,8 @@ void Bus::write16(std::uint32_t address, std::uint16_t value) {
   case Region::Vram:
     vram_[offset] = static_cast<std::uint8_t>(value & 0xff);
     vram_[offset + 1] = static_cast<std::uint8_t>((value >> 8) & 0xff);
+    note_vram_write(address, static_cast<std::uint8_t>(value & 0xff));
+    note_vram_write(address + 1, static_cast<std::uint8_t>((value >> 8) & 0xff));
     return;
   case Region::Sdram:
     sdram_[offset] = static_cast<std::uint8_t>(value & 0xff);
@@ -638,6 +682,10 @@ void Bus::write32(std::uint32_t address, std::uint32_t value) {
     vram_[offset + 1] = static_cast<std::uint8_t>((value >> 8) & 0xff);
     vram_[offset + 2] = static_cast<std::uint8_t>((value >> 16) & 0xff);
     vram_[offset + 3] = static_cast<std::uint8_t>((value >> 24) & 0xff);
+    note_vram_write(address, static_cast<std::uint8_t>(value & 0xff));
+    note_vram_write(address + 1, static_cast<std::uint8_t>((value >> 8) & 0xff));
+    note_vram_write(address + 2, static_cast<std::uint8_t>((value >> 16) & 0xff));
+    note_vram_write(address + 3, static_cast<std::uint8_t>((value >> 24) & 0xff));
     return;
   case Region::Sdram:
     sdram_[offset] = static_cast<std::uint8_t>(value & 0xff);
@@ -760,7 +808,7 @@ bool Bus::is_handled_io8(std::uint32_t address) const {
   case kNandMode:
     return true;
   case kNandDataAddress:
-    return !nand_dump_.empty();
+    return true;
   default:
     return address >= kNandEccParityBase && address <= kNandEccParityEnd;
   }
@@ -953,7 +1001,8 @@ std::uint8_t Bus::read_io8(std::uint32_t address) {
           return 0;
         }
         if (serial_offset == 2u) {
-          return static_cast<std::uint8_t>((reg & kSerialStatusErrorMask) | kSerialStatusTdbEmpty | 0x01u);
+          reg = serial_ready_status(reg);
+          return reg;
         }
         if (serial_offset == 4u) {
           return static_cast<std::uint8_t>(reg & kSerialIrdaMask);
@@ -1263,13 +1312,15 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
         if (serial_offset == 0u) {
           serial_output_.push_back({serial_channel, value});
           reg = value;
+          peripheral_regs_[address + 2u - kPeripheralRegsBase] =
+              serial_ready_status(peripheral_regs_[address + 2u - kPeripheralRegsBase]);
           return;
         }
         if (serial_offset == 1u) {
           return;
         }
         if (serial_offset == 2u) {
-          reg = static_cast<std::uint8_t>(reg & value & kSerialStatusErrorMask);
+          reg = serial_ready_status(static_cast<std::uint8_t>(reg & value));
           return;
         }
         if (serial_offset == 4u) {
@@ -2166,7 +2217,9 @@ void Bus::request_lcdc_frame() {
     return;
   }
 
-  set_interrupt_flag(0x000402a9u, 0x20u);
+  const auto lcdc_int_enable = peripheral_regs_[0x000402a6u - kPeripheralRegsBase];
+  const auto lcdc_int_mask = static_cast<std::uint8_t>((lcdc_int_enable & 0x40u) != 0 ? 0x40u : 0x20u);
+  set_interrupt_flag(0x000402a9u, lcdc_int_mask);
   const auto lcdc_idma_request = peripheral_regs_[0x000402acu - kPeripheralRegsBase];
   const auto lcdc_idma_enable = peripheral_regs_[0x000402aeu - kPeripheralRegsBase];
   if ((lcdc_idma_request & 0x20u) != 0 && (lcdc_idma_enable & 0x20u) != 0) {
@@ -2331,7 +2384,20 @@ std::uint8_t Bus::read_nand8() {
     nand_mode_ = NandMode::ReadData;
   }
   if (nand_mode_ == NandMode::ReadData) {
+    const auto read_offset = nand_read_offset_;
     const auto value = nand_byte_at(nand_read_offset_);
+    if (nand_direct_read_preview_count_ == 0) {
+      nand_direct_read_offset_start_ = read_offset;
+      nand_direct_read_effective_start_ = nand_effective_offset_;
+      nand_direct_read_bytes_.fill(0);
+    }
+    if (nand_direct_read_preview_count_ < nand_direct_read_bytes_.size()) {
+      nand_direct_read_bytes_[nand_direct_read_preview_count_] = value;
+    }
+    nand_direct_read_preview_count_ = static_cast<std::uint8_t>(
+        std::min<std::size_t>(nand_direct_read_preview_count_ + 1u, nand_direct_read_bytes_.size()));
+    nand_direct_read_offset_end_ = read_offset;
+    nand_direct_read_effective_end_ = nand_effective_offset_;
     nand_read_offset_ += 1;
     if (nand_ecc_enable_ != 0) {
       update_nand_ecc(value);
@@ -2438,10 +2504,130 @@ std::uint8_t Bus::nand_byte_at(std::uint32_t physical_offset) const {
     return 0xff;
   }
 
-  if (physical_offset >= nand_dump_.size()) {
+  auto dump_offset = static_cast<std::uint64_t>(physical_offset);
+  const bool remap_enabled = nand_dump_base_start_ < nand_dump_base_end_;
+  if (remap_enabled && physical_offset >= nand_dump_base_start_ && physical_offset < nand_dump_base_end_) {
+    const auto logical_offset = physical_offset - nand_dump_base_start_;
+    const auto page_base = logical_offset - (logical_offset % kNandPageSize);
+    const auto page_offset = logical_offset - page_base;
+    auto cached = nand_resource_page_map_.find(page_base);
+    if (cached == nand_resource_page_map_.end()) {
+      std::uint64_t selected = static_cast<std::uint64_t>(nand_dump_base_offset_) + page_base;
+
+      if (!nand_ftl_block_map_ready_) {
+        const auto total_rows =
+            static_cast<std::uint32_t>((nand_dump_.size() - std::min<std::uint64_t>(nand_dump_base_offset_,
+                                                                                    nand_dump_.size())) /
+                                       kNandPageSize);
+        const auto total_blocks = total_rows / kNandRowsPerFtlBlock;
+        const auto start_block = kNandSystemReservedBytes / (kNandPageDataSize * kNandRowsPerFtlBlock);
+        nand_ftl_block_map_.assign(total_blocks, 0);
+        for (std::uint32_t physical_block = start_block; physical_block < total_blocks; ++physical_block) {
+          const auto spare_offset = static_cast<std::uint64_t>(nand_dump_base_offset_) +
+              static_cast<std::uint64_t>(physical_block) * kNandRowsPerFtlBlock * kNandPageSize + kNandPageDataSize;
+          if (spare_offset + 8u > nand_dump_.size()) {
+            break;
+          }
+          const auto status =
+              static_cast<std::uint16_t>(nand_dump_[static_cast<std::size_t>(spare_offset + 6u)] |
+                                         (static_cast<std::uint16_t>(
+                                              nand_dump_[static_cast<std::size_t>(spare_offset + 7u)])
+                                          << 8u));
+          if (status == 0xffffu || status == 0xffeeu || (std::popcount(status) & 1) != 0) {
+            continue;
+          }
+          const auto logical_block = static_cast<std::uint32_t>(status >> 1u);
+          if (logical_block < nand_ftl_block_map_.size()) {
+            bool current_block_invalid = false;
+            if (nand_ftl_block_map_[logical_block] != 0) {
+              for (std::uint32_t sector = 0; sector < kNandSectorsPerFtlBlock; ++sector) {
+                const auto row = physical_block * kNandRowsPerFtlBlock + sector / kNandSectorsPerPage;
+                const auto spare_column = (sector % kNandSectorsPerPage) * (kNandPageSpareSize / kNandSectorsPerPage);
+                const auto spare_flag_offset =
+                    static_cast<std::uint64_t>(nand_dump_base_offset_) +
+                    static_cast<std::uint64_t>(row) * kNandPageSize + kNandPageDataSize + spare_column + 1u;
+                if (spare_flag_offset >= nand_dump_.size()) {
+                  current_block_invalid = true;
+                  break;
+                }
+                const auto flag = nand_dump_[static_cast<std::size_t>(spare_flag_offset)];
+                if (flag != 0xffu && flag != 0x00u) {
+                  current_block_invalid = true;
+                  break;
+                }
+              }
+            }
+            if (!current_block_invalid) {
+              nand_ftl_block_map_[logical_block] = static_cast<std::uint16_t>(physical_block);
+            }
+          }
+        }
+        nand_ftl_block_map_ready_ = true;
+      }
+
+      const auto logical_row = page_base / kNandPageSize;
+      const auto logical_column = page_base % kNandPageSize;
+      if (logical_column < kNandPageDataSize) {
+        const auto logical_sector =
+            logical_row * kNandSectorsPerPage + logical_column / (kNandPageDataSize / kNandSectorsPerPage);
+        const auto logical_block = logical_sector / kNandSectorsPerFtlBlock;
+        const auto sector_in_block = logical_sector % kNandSectorsPerFtlBlock;
+        if (logical_block < nand_ftl_block_map_.size() && nand_ftl_block_map_[logical_block] != 0) {
+          const auto physical_sector =
+              static_cast<std::uint64_t>(nand_ftl_block_map_[logical_block]) * kNandSectorsPerFtlBlock +
+              sector_in_block;
+          selected = static_cast<std::uint64_t>(nand_dump_base_offset_) +
+                     (physical_sector / kNandSectorsPerPage) * kNandPageSize +
+                     (physical_sector % kNandSectorsPerPage) * (kNandPageDataSize / kNandSectorsPerPage) +
+                     (logical_column % (kNandPageDataSize / kNandSectorsPerPage));
+        }
+      } else if (logical_column < kNandPageSize) {
+        const auto spare_column = logical_column - kNandPageDataSize;
+        const auto logical_sector =
+            logical_row * kNandSectorsPerPage + spare_column / (kNandPageSpareSize / kNandSectorsPerPage);
+        const auto logical_block = logical_sector / kNandSectorsPerFtlBlock;
+        const auto sector_in_block = logical_sector % kNandSectorsPerFtlBlock;
+        if (logical_block < nand_ftl_block_map_.size() && nand_ftl_block_map_[logical_block] != 0) {
+          const auto physical_sector =
+              static_cast<std::uint64_t>(nand_ftl_block_map_[logical_block]) * kNandSectorsPerFtlBlock +
+              sector_in_block;
+          selected = static_cast<std::uint64_t>(nand_dump_base_offset_) +
+                     (physical_sector / kNandSectorsPerPage) * kNandPageSize + kNandPageDataSize +
+                     (physical_sector % kNandSectorsPerPage) * (kNandPageSpareSize / kNandSectorsPerPage) +
+                     (spare_column % (kNandPageSpareSize / kNandSectorsPerPage));
+        }
+      }
+      cached = nand_resource_page_map_.emplace(page_base, selected).first;
+    }
+    dump_offset = cached->second + page_offset;
+    nand_remap_score_ = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(512u, cached->second < nand_dump_.size()
+                                          ? std::count_if(nand_dump_.begin() + static_cast<std::ptrdiff_t>(cached->second),
+                                                          nand_dump_.begin() + static_cast<std::ptrdiff_t>(
+                                                                                   std::min<std::uint64_t>(
+                                                                                       cached->second + 512u,
+                                                                                       nand_dump_.size())),
+                                                          [](std::uint8_t value) { return value != 0xffu; })
+                                          : 0u));
+  } else {
+    nand_remap_score_ = 0;
+  }
+  nand_effective_offset_ = dump_offset;
+  if (dump_offset >= nand_dump_.size()) {
     return 0xff;
   }
-  return nand_dump_[physical_offset];
+  return nand_dump_[static_cast<std::size_t>(dump_offset)];
+}
+
+void Bus::trace_nand_read(const char *kind, std::uint32_t row, std::uint32_t column, std::uint32_t physical_offset) {
+  if (nand_trace_ == nullptr) {
+    return;
+  }
+  (*nand_trace_) << kind << " row=0x" << std::hex << std::setw(6) << std::setfill('0') << row
+                 << " column=0x" << std::setw(4) << column
+                 << " offset=0x" << std::setw(8) << physical_offset
+                 << " dump_size=0x" << std::setw(8) << static_cast<std::uint32_t>(nand_dump_.size())
+                 << std::dec << std::setfill(' ') << "\n";
 }
 
 void Bus::update_nand_read_offset() {
@@ -2464,6 +2650,9 @@ void Bus::update_nand_read_offset() {
   }
   nand_current_row_ = row;
   nand_read_offset_ = row * (kNandPageDataSize + kNandPageSpareSize) + column;
+  nand_direct_read_serial_ += 1;
+  nand_direct_read_preview_count_ = 0;
+  trace_nand_read("read", row, column, nand_read_offset_);
 }
 
 void Bus::update_nand_random_read_offset() {
@@ -2475,6 +2664,9 @@ void Bus::update_nand_random_read_offset() {
     column = nand_address_[0];
   }
   nand_read_offset_ = nand_current_row_ * (kNandPageDataSize + kNandPageSpareSize) + column;
+  nand_direct_read_serial_ += 1;
+  nand_direct_read_preview_count_ = 0;
+  trace_nand_read("random", nand_current_row_, column, nand_read_offset_);
 }
 
 void Bus::update_nand_spare_read_offset() {
@@ -2490,6 +2682,9 @@ void Bus::update_nand_spare_read_offset() {
     row = nand_address_[1];
   }
   nand_read_offset_ = row * (kNandPageDataSize + kNandPageSpareSize) + kNandPageDataSize + column;
+  nand_direct_read_serial_ += 1;
+  nand_direct_read_preview_count_ = 0;
+  trace_nand_read("spare", row, column, nand_read_offset_);
 }
 
 std::uint8_t Bus::nand_ecc_parity_byte(std::uint32_t address) const {
@@ -2649,11 +2844,38 @@ void Bus::run_hsdma_channel(std::size_t channel) {
 
   auto source = static_cast<std::uint32_t>(((source_high & 0x0fffu) << 16) | source_low);
   auto dest = static_cast<std::uint32_t>(((dest_high & 0x0fffu) << 16) | dest_low);
+  const auto initial_source = source;
+  const auto initial_dest = dest;
+
+  ++hsdma_run_count_;
+  last_hsdma_pc_ = current_pc_;
+  last_hsdma_source_ = initial_source;
+  last_hsdma_dest_ = initial_dest;
+  last_hsdma_bytes_ = dual_address ? units * width : 0;
+  if (initial_source == kNandDataAddress) {
+    last_hsdma_nand_offset_start_ = nand_read_offset_;
+    last_hsdma_nand_offset_end_ = nand_read_offset_;
+    last_hsdma_nand_effective_start_ = nand_effective_offset_;
+    last_hsdma_nand_effective_end_ = nand_effective_offset_;
+    last_hsdma_nand_bytes_.fill(0);
+  }
 
   if (dual_address) {
+    std::uint32_t nand_preview_index = 0;
     for (std::uint64_t unit = 0; unit < units; ++unit) {
       for (std::uint32_t byte = 0; byte < width; ++byte) {
         const auto value = read8(source + byte);
+        if (source + byte == kNandDataAddress) {
+          if (nand_preview_index == 0) {
+            last_hsdma_nand_effective_start_ = nand_effective_offset_;
+          }
+          if (nand_preview_index < last_hsdma_nand_bytes_.size()) {
+            last_hsdma_nand_bytes_[nand_preview_index] = value;
+          }
+          ++nand_preview_index;
+          last_hsdma_nand_offset_end_ = nand_read_offset_;
+          last_hsdma_nand_effective_end_ = nand_effective_offset_;
+        }
         write8(dest + byte, value);
       }
       source = advance(source, source_inc_mode, source_step);
@@ -2685,6 +2907,16 @@ void Bus::log_unknown(UnknownAccess::Kind kind, std::uint32_t address, std::uint
     unknown_accesses_.erase(unknown_accesses_.begin());
   }
   unknown_accesses_.push_back({kind, address, value});
+}
+
+void Bus::note_vram_write(std::uint32_t address, std::uint8_t value) {
+  ++vram_write_bytes_;
+  if (value != 0xffu) {
+    ++vram_non_ff_write_bytes_;
+  }
+  last_vram_write_pc_ = current_pc_;
+  last_vram_write_address_ = address;
+  last_vram_write_value_ = value;
 }
 
 std::string describe_unknown_access(const UnknownAccess &access) {
