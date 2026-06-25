@@ -1729,6 +1729,22 @@ void test_key_matrix_scan_row_drives_active_low_columns() {
   expect((bus.read8(0x000402c1u) & 0x0fu) == 0x0eu, "selected matrix row pulls K5 column 0 low");
 }
 
+void test_key_matrix_p0_high_columns_raise_port_input_interrupt() {
+  c33::Bus bus;
+
+  bus.write8(0x000402c7u, 0xaau);
+  bus.write8(0x000402c8u, 0x0fu);
+  bus.write8(0x000402c9u, 0xffu);
+  bus.write8(0x00040277u, 0x3cu);
+  bus.write8(0x00300f46u, 0xdfu);
+  bus.advance_peripherals(1);
+  expect((bus.read8(0x00040287u) & 0x04u) == 0u, "unpressed P0 high column starts quiet");
+
+  bus.set_key_matrix(5u, 4u, true);
+  bus.advance_peripherals(1);
+  expect((bus.read8(0x00040287u) & 0x04u) != 0u, "P0 high matrix column raises port input interrupt");
+}
+
 void test_input_ports_read_external_high_when_configured_as_inputs() {
   c33::Bus bus;
 
@@ -2034,6 +2050,78 @@ void test_conditional_branch_condition_matrix() {
   expect(!branch_taken(0b01100, [](c33::Psr &psr) { psr.set_z(false); }), "jreq is not taken when Z=0");
   expect(branch_taken(0b01101, [](c33::Psr &psr) { psr.set_z(false); }), "jrne is taken when Z=0");
   expect(!branch_taken(0b01101, [](c33::Psr &psr) { psr.set_z(true); }), "jrne is not taken when Z=1");
+}
+
+void test_extended_cmp_jrle_falls_through_for_greater_value() {
+  c33::Bus bus;
+  auto cpu = cpu_for(rom_with({
+                         ext(0x2),
+                         class3(0b1011, 2, 0x31),
+                         ext(0x1),
+                         class3(0b1010, 2, 0x20),
+                         class0_jump(0b00111, 0x88),
+                         class3(0b1011, 1, 1),
+                         class3(0b1011, 1, 2),
+                     }),
+                     bus);
+
+  expect(cpu.step().ok, "extended ld prefix executes");
+  expect(cpu.step().ok, "ld.w r2,0xb1 executes");
+  expect(cpu.state().r[2] == 0xb1u, "extended ld.w forms 0xb1");
+  expect(cpu.step().ok, "extended cmp prefix executes");
+  expect(cpu.step().ok, "cmp r2,0x60 executes");
+  expect(!cpu.state().psr.n() && !cpu.state().psr.z() && !cpu.state().psr.v(),
+         "cmp 0xb1 - 0x60 is positive non-zero");
+  expect(cpu.step().ok, "jrle executes");
+  expect(cpu.step().ok, "fallthrough executes");
+  expect(cpu.state().r[1] == 1u, "jrle falls through when lhs is greater than rhs");
+}
+
+void test_extended_cmp_jrle_branches_for_smaller_value() {
+  c33::Bus bus;
+  auto cpu = cpu_for(rom_with({
+                         ext(0x1),
+                         class3(0b1010, 2, 0x20),
+                         class0_jump(0b00111, 4),
+                         class3(0b1011, 1, 1),
+                         class3(0b1011, 1, 2),
+                     }),
+                     bus);
+  cpu.state().r[2] = 0x25u;
+
+  expect(cpu.step().ok, "extended cmp prefix executes");
+  expect(cpu.step().ok, "cmp r2,0x60 executes");
+  expect(cpu.state().psr.n() && !cpu.state().psr.z() && !cpu.state().psr.v(),
+         "cmp 0x25 - 0x60 is negative non-zero");
+  expect(cpu.step().ok, "jrle executes");
+  expect(cpu.step().ok, "branch target executes");
+  expect(cpu.state().r[1] == 2u, "jrle branches when lhs is smaller than rhs");
+}
+
+void test_register_move_delay_slot_preserves_cmp_flags_for_following_branch() {
+  c33::Bus bus;
+  auto cpu = cpu_for(rom_with({
+                         ext(0x1),
+                         class3(0b1010, 2, 0x20),
+                         class0_jump_d(0b01100, 4),
+                         class1(0b01110, 3, 8),
+                         class0_jump(0b00111, 4),
+                         class3(0b1011, 1, 1),
+                         class3(0b1011, 1, 2),
+                     }),
+                     bus);
+  cpu.state().r[2] = 0x25u;
+  cpu.state().r[8] = 0x0253a3c8u;
+
+  expect(cpu.step().ok, "extended cmp prefix executes");
+  expect(cpu.step().ok, "cmp r2,0x60 executes");
+  expect(cpu.step().ok, "not-taken delayed jreq executes");
+  expect(cpu.step().ok, "delay slot register move executes");
+  expect(cpu.state().r[3] == 0x0253a3c8u, "delay slot register move executes");
+  expect(cpu.state().psr.n() && !cpu.state().psr.z(), "register move preserves cmp flags");
+  expect(cpu.step().ok, "jrle executes using preserved flags");
+  expect(cpu.step().ok, "branch target executes");
+  expect(cpu.state().r[1] == 2u, "jrle branches after register move delay slot");
 }
 
 void test_delayed_conditional_branch_taken_executes_slot() {
@@ -2796,6 +2884,7 @@ int main() {
   test_key_input_transition_interrupt_request();
   test_sleep_wakeup_reasserts_held_key_level();
   test_key_matrix_scan_row_drives_active_low_columns();
+  test_key_matrix_p0_high_columns_raise_port_input_interrupt();
   test_input_ports_read_external_high_when_configured_as_inputs();
   test_itc_enable_registers_mask_reserved_bits();
   test_ad_converter_software_conversion_sets_flags_and_result();
@@ -2807,6 +2896,9 @@ int main() {
   test_conditional_relative_branch();
   test_cmp_jrlt_copy_loop_exits_on_equal_addresses();
   test_conditional_branch_condition_matrix();
+  test_extended_cmp_jrle_falls_through_for_greater_value();
+  test_extended_cmp_jrle_branches_for_smaller_value();
+  test_register_move_delay_slot_preserves_cmp_flags_for_following_branch();
   test_delayed_conditional_branch_taken_executes_slot();
   test_delayed_conditional_branch_not_taken_executes_slot();
   test_delayed_relative_call_returns_after_slot();

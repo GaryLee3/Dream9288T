@@ -4356,7 +4356,7 @@ int main(int argc, char **argv) {
   std::uint32_t lowram_helper_return_sp = 0;
   bool lowram_helper_enter_logged = false;
   bool lowram_helper_complete_logged = false;
-  bool force_9288t_msg_paint_compare_logged = false;
+  std::uint32_t log_9288t_msg_paint_compare_count = 0;
   bool scheduler_empty_diag_logged = false;
   bool resource_init_call_injected = false;
   bool resource_init_boot_sector_logged = false;
@@ -4641,22 +4641,19 @@ int main(int argc, char **argv) {
     const auto pc = cpu.state().pc;
     bus.set_current_pc(pc);
     if (options.emulate_loader_poweridle && lowram_helper_complete_logged && pc == 0x020feba6u &&
-        cpu.state().r[2] == 0x000000b1u) {
-      auto &state = cpu.state();
-      state.pc = 0x020febdeu;
-      state.ext.clear();
-      state.delay.clear();
-      if (debug_output != nullptr && !force_9288t_msg_paint_compare_logged) {
-        *debug_output << "[9288t-msg-paint-compare-forced step=" << std::dec << executed_steps
-                      << " cycles=" << state.cycles << " hwnd=";
-        format_hex32(*debug_output, state.r[1]);
-        *debug_output << " msg=";
-        format_hex32(*debug_output, state.r[2]);
-        *debug_output << " from=0x020feba6 to=0x020febde]\n";
-        debug_output->flush();
-        force_9288t_msg_paint_compare_logged = true;
-      }
-      continue;
+        debug_output != nullptr && log_9288t_msg_paint_compare_count < 32u) {
+      const auto &state = cpu.state();
+      *debug_output << "[9288t-msg-paint-compare step=" << std::dec << executed_steps
+                    << " count=" << log_9288t_msg_paint_compare_count
+                    << " cycles=" << state.cycles << " hwnd=";
+      format_hex32(*debug_output, state.r[1]);
+      *debug_output << " msg=";
+      format_hex32(*debug_output, state.r[2]);
+      *debug_output << " psr=";
+      format_hex32(*debug_output, state.psr.value());
+      *debug_output << "]\n";
+      debug_output->flush();
+      ++log_9288t_msg_paint_compare_count;
     }
     if (options.emulate_loader_poweridle && resource_init_call_injected && debug_output != nullptr &&
         !resource_init_boot_sector_logged && pc == 0x02151a78u) {
@@ -5017,13 +5014,18 @@ int main(int argc, char **argv) {
           bus.read32(0x0253a3a0u) == 0x54434944u && bus.read32(0x0253a3a4u) == 0x57454956u) {
         auto &state = cpu.state();
         const auto hwnd = bus.read32(0x0253a050u);
+        const auto wndproc = bus.read32(hwnd + 0x74u) & 0x0ffffffeu;
         state.sp -= 4u;
         bus.write32(state.sp, state.pc);
+        state.r[1] = hwnd;
+        state.r[2] = 0x000000b1u;
+        state.r[3] = 0u;
+        state.r[4] = 0u;
         state.r[6] = hwnd;
         state.r[7] = 0x000000b1u;
         state.r[8] = 0u;
         state.r[9] = 0u;
-        state.pc = 0x021206e4u;
+        state.pc = wndproc;
         state.ext.clear();
         state.delay.clear();
         state.halt_mode = c33::HaltMode::None;
@@ -5034,8 +5036,8 @@ int main(int argc, char **argv) {
                         << " cycles=" << state.cycles << " hwnd=";
           format_hex32(*debug_output, hwnd);
           *debug_output << " wndproc=";
-          format_hex32(*debug_output, bus.read32(hwnd + 0x74u));
-          *debug_output << " message=0x00b1 via=fnGUI_SendMessage]\n";
+          format_hex32(*debug_output, wndproc);
+          *debug_output << " message=0x00b1 via=direct-wndproc]\n";
           debug_output->flush();
         }
         continue;

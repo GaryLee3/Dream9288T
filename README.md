@@ -2,6 +2,11 @@
 
 [中文说明 / Chinese README](README.zh-CN.md)
 
+Detailed bring-up notes:
+
+- [9288T / Epson S1C33 emulator bring-up notes](docs/9288t-emulator-bringup.en.md)
+- [9288T keyboard matrix](docs/keyboard_matrix_9288T.md)
+
 Current milestone: a portable Epson S1C33000 / C33 CPU interpreter with the
 documented GNU33 mnemonic set implemented and dynamically covered.
 

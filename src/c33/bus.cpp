@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstdlib>
+#include <fstream>
 #include <iomanip>
 #include <sstream>
 #include <utility>
@@ -38,6 +40,34 @@ constexpr std::uint8_t kAdTriggerWritableMask = 0x38u;
 constexpr std::uint8_t kAdEnableWritableMask = 0x77u;
 constexpr std::uint8_t kAdEnableCnvint = 0x10u;
 constexpr std::uint8_t kAdEnableAdf = 0x08u;
+
+void log_key_matrix_diag(const char *kind, std::uint32_t pc, std::uint32_t address,
+                         std::uint8_t value, std::uint8_t scan_output,
+                         std::uint8_t sample) {
+  static std::ofstream out;
+  static unsigned count = 0;
+  if (count >= 512u) {
+    return;
+  }
+  if (!out.is_open()) {
+    const char *path = std::getenv("C33_KEY_DIAG_LOG");
+    if (path == nullptr || *path == '\0') {
+      return;
+    }
+    out.open(path, std::ios::out | std::ios::app);
+    if (!out) {
+      return;
+    }
+  }
+  out << "[key-matrix " << kind << " pc=0x" << std::hex << std::setw(8)
+      << std::setfill('0') << pc << " addr=0x" << std::setw(8) << address
+      << " value=0x" << std::setw(2) << static_cast<unsigned>(value)
+      << " scan=0x" << std::setw(2) << static_cast<unsigned>(scan_output)
+      << " sample=0x" << std::setw(2) << static_cast<unsigned>(sample)
+      << std::dec << "]\n";
+  out.flush();
+  ++count;
+}
 constexpr std::uint8_t kAdEnableAde = 0x04u;
 constexpr std::uint8_t kAdEnableAdst = 0x02u;
 constexpr std::uint32_t kInterruptFlagResetMode = 0x0004029fu;
@@ -195,7 +225,7 @@ Bus::Bus(std::size_t ram_size) : ram_(ram_size, 0), vram_(kInternalVramSize, 0) 
   bus_arbiter_regs_[kBusArbiterWaitControl - kBusArbiterRegsBase] = 0x0f;
   sdram_regs_[kSdramSelfRefreshLow] = 0x7f;
   key_matrix_rows_.fill(0xffu);
-  ad_values_.fill(0x03ffu);
+  ad_values_.fill(0x0200u);
   peripheral_regs_[kInterruptFlagResetMode - kPeripheralRegsBase] = 0x07;
   peripheral_regs_[kAdEnable - kPeripheralRegsBase] = kAdEnableCnvint;
   peripheral_regs_[kAdSampling - kPeripheralRegsBase] = 0x03;
@@ -517,6 +547,9 @@ std::uint8_t Bus::read8(std::uint32_t address) {
   case Region::Vram:
     return vram_[offset];
   case Region::Sdram:
+    if (address >= 0x021a86f8u && address < 0x021a8740u && key_matrix_sample() != 0xffu) {
+      log_key_matrix_diag("read-keymap", current_pc_, address, sdram_[offset], key_scan_output_, key_matrix_sample());
+    }
     return sdram_[offset];
   case Region::ExternalLow:
     return external_low_[offset];
@@ -939,7 +972,7 @@ std::uint8_t Bus::read_io8(std::uint32_t address) {
   case kNandCeSelect:
     return nand_ce_select_;
   case kNandEccReady:
-    return (nand_ecc_ready_ || !nand_dump_.empty()) ? 0x01 : 0x00;
+    return nand_ecc_ready_ ? 0x01 : 0x00;
   case kNandEccEnable:
     return nand_ecc_enable_;
   case kNandMode:
@@ -962,7 +995,8 @@ std::uint8_t Bus::read_io8(std::uint32_t address) {
     if (address == kKey5Data) {
       const auto raw = static_cast<std::uint8_t>(peripheral_regs_[address - kPeripheralRegsBase] & 0x1fu);
       const auto sample = key_matrix_sample();
-      return static_cast<std::uint8_t>((raw & 0x10u) | (raw & sample & 0x0fu));
+      const auto value = static_cast<std::uint8_t>((raw & 0x10u) | (raw & sample & 0x0fu));
+      return value;
     }
     if (address == kPort0Data) {
       return port0_data_sample();
@@ -1390,6 +1424,7 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
       if (address == kKeyScanOutput) {
         key_scan_output_ = value;
         update_key_matrix_ports();
+        log_key_matrix_diag("write-scan", current_pc_, address, value, key_scan_output_, key_matrix_sample());
       }
       return;
     }
@@ -1909,9 +1944,6 @@ bool Bus::port_input_sample(std::size_t factor) const {
     }
     return bit(p3, factor - 4u);
   case 2:
-    if (factor >= 4u && factor <= 6u) {
-      return !pen_down_;
-    }
     return bit(p0, factor);
   default:
     return bit(p2, factor);

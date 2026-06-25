@@ -281,6 +281,9 @@ std::int32_t Cpu::sign_extend(std::uint32_t value, unsigned bits) {
 }
 
 std::uint32_t Cpu::extended_simm6(std::uint16_t op) const {
+  if (state_.ext.pending) {
+    return extended_uimm6(op);
+  }
   const unsigned ext_bits = state_.ext.pending ? state_.ext.chunks * 13u : 0u;
   const std::uint32_t raw = (state_.ext.value << 6) | bits(op, 4, 6);
   return static_cast<std::uint32_t>(sign_extend(raw, ext_bits + 6u));
@@ -831,17 +834,13 @@ StepResult Cpu::execute_class0(std::uint32_t pc, std::uint16_t op) {
 
     switch (table_index) {
     case 0b00000:
-      for (std::int32_t index = reg; index >= 0; --index) {
-        push32(state_.r[static_cast<std::size_t>(index)]);
-      }
-      state_.cycles += static_cast<std::uint64_t>(reg) + 1u;
+      push32(state_.r[static_cast<std::size_t>(reg)]);
+      state_.cycles += 1;
       return {true, pc, op, {}};
 
     case 0b00001:
-      for (std::uint8_t index = 0; index <= reg; ++index) {
-        state_.r[index] = pop32();
-      }
-      state_.cycles += static_cast<std::uint64_t>(reg) + 1u;
+      state_.r[reg] = pop32();
+      state_.cycles += 1;
       return {true, pc, op, {}};
 
     case 0b00010:
@@ -1311,7 +1310,6 @@ StepResult Cpu::execute_class1(std::uint32_t pc, std::uint16_t op) {
       return undefined(pc, op, "EXT is not valid for ld.w rd,rs");
     }
     state_.r[rd] = prefixed_result(has_register_ext ? state_.r[state_.ext.reg] : state_.r[rs]);
-    state_.psr.set_nz(state_.r[rd]);
     break;
   case 0b01111:
     if (has_ext) {
@@ -1584,7 +1582,7 @@ StepResult Cpu::execute_class4(std::uint32_t pc, std::uint16_t op) {
     state_.r[rd] = prefixed_result(position);
     state_.psr.set_nz(state_.r[rd]);
     state_.psr.set_v(false);
-    state_.psr.set_c(position != 8);
+    state_.psr.set_c(position == 8);
     consume_ext();
     state_.cycles += 1;
     return {true, pc, op, {}};
