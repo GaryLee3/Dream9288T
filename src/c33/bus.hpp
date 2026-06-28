@@ -45,6 +45,7 @@ public:
   void set_nand_dump_base_offset(std::uint32_t offset);
   void set_nand_dump_base_start(std::uint32_t offset);
   void set_nand_dump_base_end(std::uint32_t offset);
+  void set_nand_writable(bool writable);
   void set_nand_trace(std::ostream *trace);
   void set_sdram_size(std::size_t size);
   void set_unknown_access_limit(std::size_t limit);
@@ -52,7 +53,13 @@ public:
   void advance_peripherals(std::uint64_t cycles);
   void advance_sleep_wakeup(std::uint64_t cycles);
   void set_key_input(std::uint8_t k5, std::uint8_t k6);
+  void set_key6_input_bit(std::uint8_t bit, bool pressed);
   void set_key_matrix(std::uint8_t row, std::uint8_t column, bool pressed);
+  [[nodiscard]] std::uint8_t key_scan_output() const { return key_scan_output_; }
+  [[nodiscard]] std::uint8_t key_matrix_row(std::size_t row) const {
+    return row < key_matrix_rows_.size() ? key_matrix_rows_[row] : 0xffu;
+  }
+  [[nodiscard]] std::uint8_t key_matrix_sample() const;
   void set_port0_external_input(std::uint8_t low_mask, std::uint8_t high_mask);
   void set_pen_input(bool down, std::uint16_t x, std::uint16_t y,
                      std::uint16_t width = 160, std::uint16_t height = 240);
@@ -81,6 +88,8 @@ public:
   [[nodiscard]] std::uint16_t pen_raw_x() const { return pen_raw_x_; }
   [[nodiscard]] std::uint16_t pen_raw_y() const { return pen_raw_y_; }
   void set_current_pc(std::uint32_t value) { current_pc_ = value; }
+  void set_io_diagnostics_enabled(bool enabled) { io_diagnostics_enabled_ = enabled; }
+  [[nodiscard]] bool io_diagnostics_enabled() const { return io_diagnostics_enabled_; }
   [[nodiscard]] std::uint64_t vram_write_bytes() const { return vram_write_bytes_; }
   [[nodiscard]] std::uint64_t vram_non_ff_write_bytes() const { return vram_non_ff_write_bytes_; }
   [[nodiscard]] std::uint32_t last_vram_write_pc() const { return last_vram_write_pc_; }
@@ -145,6 +154,14 @@ private:
   void write_nand8(std::uint8_t value);
   [[nodiscard]] bool should_auto_trigger_hsdma_on_enable(std::size_t channel) const;
   [[nodiscard]] std::uint8_t nand_byte_at(std::uint32_t physical_offset) const;
+  [[nodiscard]] std::uint32_t nand_program_column() const;
+  [[nodiscard]] std::uint32_t nand_address_column() const;
+  [[nodiscard]] std::uint32_t nand_address_row() const;
+  void begin_nand_program_data();
+  void program_nand_byte(std::uint8_t value);
+  void capture_nand_copyback_source();
+  void commit_nand_copyback();
+  void erase_nand_block();
   [[nodiscard]] std::uint8_t nand_ecc_parity_byte(std::uint32_t address) const;
   void trace_nand_read(const char *kind, std::uint32_t row, std::uint32_t column, std::uint32_t physical_offset);
   void update_nand_read_offset();
@@ -179,7 +196,6 @@ private:
   [[nodiscard]] std::uint8_t key_input_group(std::size_t system) const;
   [[nodiscard]] bool key_input_matches(std::size_t system) const;
   [[nodiscard]] bool port_input_sample(std::size_t factor) const;
-  [[nodiscard]] std::uint8_t key_matrix_sample() const;
   void update_touch_serial_from_ports(std::uint8_t pen_port, std::uint8_t port1);
   void update_key_matrix_ports();
   void refresh_key_input_match_latches();
@@ -207,16 +223,18 @@ private:
   std::vector<std::uint8_t> external_low_;
   std::vector<std::uint8_t> rom_;
   std::vector<std::uint8_t> nand_dump_;
+  std::vector<std::uint8_t> nand_original_dump_;
   mutable std::unordered_map<std::uint32_t, std::uint64_t> nand_resource_page_map_;
   mutable std::vector<std::uint16_t> nand_ftl_block_map_;
   mutable bool nand_ftl_block_map_ready_ = false;
   std::uint32_t nand_dump_base_offset_ = 0;
   std::uint32_t nand_dump_base_start_ = 0;
-  std::uint32_t nand_dump_base_end_ = 0xffffffffu;
+  std::uint32_t nand_dump_base_end_ = 0;
   mutable std::uint64_t nand_effective_offset_ = 0;
   mutable std::uint32_t nand_remap_score_ = 0;
   std::ostream *nand_trace_ = nullptr;
   std::uint32_t current_pc_ = 0;
+  bool io_diagnostics_enabled_ = true;
   std::uint64_t vram_write_bytes_ = 0;
   std::uint64_t vram_non_ff_write_bytes_ = 0;
   std::uint32_t last_vram_write_pc_ = 0;
@@ -243,6 +261,12 @@ private:
   std::uint32_t nand_current_row_ = 0;
   std::array<std::uint8_t, 5> nand_address_{};
   std::uint8_t nand_address_count_ = 0;
+  std::uint32_t nand_program_offset_ = 0;
+  bool nand_program_data_active_ = false;
+  bool nand_copyback_pending_ = false;
+  bool nand_copyback_program_active_ = false;
+  std::vector<std::uint8_t> nand_copyback_buffer_;
+  bool nand_writable_ = true;
   std::uint8_t nand_id_index_ = 0;
   NandMode nand_mode_ = NandMode::Idle;
   std::uint8_t port2_data_ = 0;

@@ -674,16 +674,10 @@ StepResult Cpu::execute_class0(std::uint32_t pc, std::uint16_t op) {
 
     switch (table_index) {
     case 0b00000:
-      if (reg != 0) {
-        return undefined(pc, op, "invalid nop encoding");
-      }
       state_.cycles += 1;
       return {true, pc, op, {}};
 
     case 0b00001:
-      if (reg != 0) {
-        return undefined(pc, op, "invalid slp encoding");
-      }
       state_.halt_mode = HaltMode::Sleep;
       state_.halted = true;
       state_.cycles += 1;
@@ -695,6 +689,11 @@ StepResult Cpu::execute_class0(std::uint32_t pc, std::uint16_t op) {
       }
       state_.halt_mode = HaltMode::Halt;
       state_.halted = true;
+      state_.cycles += 1;
+      return {true, pc, op, {}};
+
+    case 0b00011:
+      write_special(reg, pop32());
       state_.cycles += 1;
       return {true, pc, op, {}};
 
@@ -822,6 +821,100 @@ StepResult Cpu::execute_class0(std::uint32_t pc, std::uint16_t op) {
   if (bits(op, 9, 4) <= 0b0011 && low_kind == 2 && table_index == 0b00000) {
     if (state_.ext.pending) {
       return undefined(pc, op, "EXT is not valid for nop alias");
+    }
+    state_.cycles += 1;
+    return {true, pc, op, {}};
+  }
+
+  if (bits(op, 9, 4) <= 0b0011 &&
+      ((low_kind == 0 && table_index == 0b01010) ||
+       (low_kind == 2 && table_index >= 0b01000 && table_index <= 0b01011) ||
+       (low_kind == 3 && table_index >= 0b01000 && table_index <= 0b01011))) {
+    switch (table_index) {
+    case 0b01000:
+      if (low_kind == 3) {
+        const std::uint32_t divisor = state_.r[reg];
+        if (divisor == 0) {
+          enter_trap(4);
+          state_.cycles += 4;
+          return {true, pc, op, {}};
+        }
+        const std::uint32_t dividend = state_.alr;
+        state_.alr = dividend / divisor;
+        state_.ahr = dividend % divisor;
+        state_.psr.set_ds(false);
+        state_.psr.set_n(false);
+        consume_ext();
+        state_.cycles += 1;
+        return {true, pc, op, {}};
+      }
+      for (int i = reg; i >= 0; --i) {
+        push32(state_.r[static_cast<std::size_t>(i)]);
+      }
+      consume_ext();
+      state_.cycles += reg + 1u;
+      return {true, pc, op, {}};
+
+    case 0b01001:
+      if (low_kind == 3) {
+        const std::uint32_t divisor = state_.r[reg];
+        if (divisor == 0) {
+          enter_trap(4);
+          state_.cycles += 4;
+          return {true, pc, op, {}};
+        }
+        const auto dividend = std::bit_cast<std::int32_t>(state_.alr);
+        const auto signed_divisor = std::bit_cast<std::int32_t>(divisor);
+        const std::int64_t quotient = static_cast<std::int64_t>(dividend) / signed_divisor;
+        const std::int64_t remainder = static_cast<std::int64_t>(dividend) % signed_divisor;
+        state_.alr = static_cast<std::uint32_t>(quotient);
+        state_.ahr = static_cast<std::uint32_t>(remainder);
+        state_.psr.set_ds(dividend < 0);
+        state_.psr.set_n(signed_divisor < 0);
+        consume_ext();
+        state_.cycles += 1;
+        return {true, pc, op, {}};
+      }
+      for (std::uint8_t i = 0; i <= reg; ++i) {
+        state_.r[static_cast<std::size_t>(i)] = pop32();
+      }
+      consume_ext();
+      state_.cycles += reg + 1u;
+      return {true, pc, op, {}};
+
+    case 0b01010:
+      schedule_repeat(pc + 2, pc + 2, static_cast<std::uint64_t>(state_.r[reg]) + 1u);
+      consume_ext();
+      state_.cycles += 1;
+      return {true, pc, op, {}};
+
+    case 0b01011:
+      if (low_kind == 0 || low_kind == 2) {
+        state_.pc = align_pc(pc + state_.r[reg]);
+        consume_ext();
+        state_.cycles += 1;
+        return {true, pc, op, {}};
+      }
+      schedule_repeat(pc + 2, pc + 2, static_cast<std::uint64_t>(reg) + 1u);
+      consume_ext();
+      state_.cycles += 1;
+      return {true, pc, op, {}};
+
+    default:
+      break;
+    }
+  }
+
+  if (bits(op, 9, 4) <= 0b0011 &&
+      ((low_kind == 3 && (table_index == 0b00010 || table_index == 0b00011)) ||
+       (low_kind == 2 && table_index == 0b00011))) {
+    if (state_.ext.pending) {
+      return undefined(pc, op, "EXT is not valid for special-register stack opcode");
+    }
+    if (table_index == 0b00010) {
+      push32(read_special(reg));
+    } else {
+      write_special(reg, pop32());
     }
     state_.cycles += 1;
     return {true, pc, op, {}};

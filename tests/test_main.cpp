@@ -47,6 +47,14 @@ std::uint16_t class0_01(std::uint8_t table_index, std::uint8_t reg = 0) {
   return static_cast<std::uint16_t>(((table_index & 0x1f) << 6) | 0x0010u | (reg & 0x0f));
 }
 
+std::uint16_t class0_10(std::uint8_t table_index, std::uint8_t reg = 0) {
+  return static_cast<std::uint16_t>(((table_index & 0x1f) << 6) | 0x0020u | (reg & 0x0f));
+}
+
+std::uint16_t class0_11(std::uint8_t table_index, std::uint8_t reg = 0) {
+  return static_cast<std::uint16_t>(((table_index & 0x1f) << 6) | 0x0030u | (reg & 0x0f));
+}
+
 std::uint16_t class0_jump(std::uint8_t jump_index, std::int16_t displacement) {
   return static_cast<std::uint16_t>(((jump_index & 0x1f) << 9) | ((displacement >> 1) & 0xff));
 }
@@ -150,6 +158,12 @@ void test_nop_alias_from_boot_stream() {
   expect(cpu.step().ok, "boot-stream nop alias executes");
   expect(cpu.state().pc == c33::Bus::kRomBase + 6, "nop alias advances PC");
   expect(c33::disassemble_basic(0x0024) == "nop", "disasm names boot-stream nop alias");
+
+  c33::Bus reg_field_bus;
+  auto reg_field_cpu = cpu_for(rom_with({0x0001}), reg_field_bus);
+  expect(reg_field_cpu.step().ok, "nop register-field alias executes");
+  expect(reg_field_cpu.state().pc == c33::Bus::kRomBase + 6, "nop register-field alias advances PC");
+  expect(c33::disassemble_basic(0x0001) == "nop", "disasm names nop register-field alias");
 }
 
 void test_slp_and_halt_stop_execution() {
@@ -162,6 +176,13 @@ void test_slp_and_halt_stop_execution() {
     expect(cpu.state().halt_mode == c33::HaltMode::Sleep, "slp records SLEEP stop mode");
     expect(cpu.state().pc == c33::Bus::kRomBase + 6, "slp advances PC before halting");
     expect(!cpu.step().ok, "halted CPU refuses another step");
+
+    c33::Bus alias_bus;
+    auto alias_cpu = cpu_for(rom_with({0x0045}), alias_bus);
+    expect(alias_cpu.step().ok, "slp register-field alias executes");
+    expect(alias_cpu.state().halted, "slp alias marks the CPU halted");
+    expect(alias_cpu.state().halt_mode == c33::HaltMode::Sleep, "slp alias records SLEEP stop mode");
+    expect(c33::disassemble_basic(0x0045) == "slp", "disasm names slp register-field alias");
   }
 
   {
@@ -1723,13 +1744,21 @@ void test_key_matrix_scan_row_drives_active_low_columns() {
   expect((bus.read8(0x000402d1u) & 0xf0u) == 0xd0u, "selected matrix row pulls P0 column 5 low");
 
   bus.set_key_matrix(2u, 5u, false);
+  bus.set_key_matrix(2u, 6u, true);
+  bus.write8(0x00300f46u, 0xfbu);
+  expect((bus.read8(0x000402d1u) & 0xf0u) == 0xb0u, "selected matrix row pulls P0 column 6 low");
+  bus.set_key_matrix(2u, 6u, false);
+  bus.set_key_matrix(2u, 7u, true);
+  bus.write8(0x00300f46u, 0xfbu);
+  expect((bus.read8(0x000402d1u) & 0xf0u) == 0x70u, "selected matrix row pulls P0 column 7 low");
+  bus.set_key_matrix(2u, 7u, false);
   expect((bus.read8(0x000402d1u) & 0xf0u) == 0xf0u, "released matrix key restores high columns");
   bus.set_key_matrix(0u, 0u, true);
   bus.write8(0x00300f46u, 0xfeu);
   expect((bus.read8(0x000402c1u) & 0x0fu) == 0x0eu, "selected matrix row pulls K5 column 0 low");
 }
 
-void test_key_matrix_p0_high_columns_raise_port_input_interrupt() {
+void test_key_matrix_p0_high_column_4_raises_port_input_interrupt() {
   c33::Bus bus;
 
   bus.write8(0x000402c7u, 0xaau);
@@ -1743,6 +1772,32 @@ void test_key_matrix_p0_high_columns_raise_port_input_interrupt() {
   bus.set_key_matrix(5u, 4u, true);
   bus.advance_peripherals(1);
   expect((bus.read8(0x00040287u) & 0x04u) != 0u, "P0 high matrix column raises port input interrupt");
+}
+
+void test_key_matrix_p0_high_column_6_raises_port_input_interrupt() {
+  c33::Bus bus;
+
+  bus.write8(0x000402c7u, 0xaau);
+  bus.write8(0x000402c8u, 0x0fu);
+  bus.write8(0x000402c9u, 0xffu);
+  bus.write8(0x00040277u, 0x3cu);
+  bus.write8(0x00300f46u, 0xfbu);
+  bus.advance_peripherals(1);
+  expect((bus.read8(0x00040287u) & 0x10u) == 0u, "unpressed P0 column 6 starts quiet");
+
+  bus.set_key_matrix(2u, 6u, true);
+  bus.advance_peripherals(1);
+  expect((bus.read8(0x00040287u) & 0x10u) != 0u, "P0 column 6 matrix key raises port input interrupt");
+}
+
+void test_key_matrix_any_key_drives_k6_wake_low() {
+  c33::Bus bus;
+
+  expect((bus.read8(0x000402c4u) & 0x01u) != 0u, "released matrix starts with K6 wake high");
+  bus.set_key_matrix(5u, 4u, true);
+  expect((bus.read8(0x000402c4u) & 0x01u) == 0u, "pressed matrix key pulls K6 wake low");
+  bus.set_key_matrix(5u, 4u, false);
+  expect((bus.read8(0x000402c4u) & 0x01u) != 0u, "releasing all matrix keys restores K6 wake high");
 }
 
 void test_input_ports_read_external_high_when_configured_as_inputs() {
@@ -2222,6 +2277,38 @@ void test_pushn_popn_roundtrip() {
          "pushn/popn round-trips registers");
 }
 
+void test_class0_low_kind_aliases() {
+  c33::Bus bus;
+  auto cpu = cpu_for(rom_with({
+                         class0_10(0b01000, 0),
+                         class0_10(0b01001, 0),
+                     }),
+                     bus);
+  cpu.state().sp = 0x100;
+  cpu.state().r[0] = 0x12345678u;
+
+  expect(cpu.step().ok, "pushn low-kind alias executes");
+  expect(cpu.state().sp == 0xfcu && bus.read32(0xfc) == 0x12345678u, "pushn alias pushes r0");
+  cpu.state().r[0] = 0;
+  expect(cpu.step().ok, "popn low-kind alias executes");
+  expect(cpu.state().sp == 0x100u && cpu.state().r[0] == 0x12345678u, "popn alias restores r0");
+
+  expect(c33::disassemble_basic(class0_10(0b01001, 0)) == "popn %r0", "disasm names popn alias");
+  expect(c33::disassemble_basic(class0_11(0b01000, 0)) == "divu.w %r0", "disasm names divu.w alias");
+  expect(c33::disassemble_basic(class0_10(0b01010, 0)) == "repeat %r0", "disasm names repeat register alias");
+  expect(c33::disassemble_basic(class0_11(0b01011, 0)) == "repeat 0x0", "disasm names repeat immediate alias");
+  expect(c33::disassemble_basic(class0_10(0b01011, 0)) == "jpr %r0", "disasm names jpr alias");
+
+  c33::Bus ext_bus;
+  auto ext_cpu = cpu_for(rom_with({ext(0x3e6), class0_10(0b01001, 0)}), ext_bus);
+  ext_cpu.state().sp = 0xfc;
+  ext_bus.write32(0xfc, 0x55667788u);
+  expect(ext_cpu.step().ok, "EXT before popn alias is accepted");
+  expect(ext_cpu.step().ok, "popn alias consumes a pending EXT");
+  expect(ext_cpu.state().sp == 0x100u && ext_cpu.state().r[0] == 0x55667788u,
+         "EXT-prefixed popn alias restores r0");
+}
+
 void test_single_push_pop_special_and_macclr() {
   c33::Bus bus;
   auto cpu = cpu_for(rom_with({
@@ -2308,6 +2395,7 @@ void test_minimal_nand_large_page_protocol() {
   dump[page_data] = 0xee;
   dump[page_data + 5] = 0x3c;
   dump[page_data + page_spare] = 0xdd;
+  dump[page_data + page_spare + page_data] = 0xbc;
 
   c33::Bus bus;
   bus.set_nand_dump(std::move(dump));
@@ -2370,6 +2458,15 @@ void test_minimal_nand_large_page_protocol() {
   expect(bus.read8(nand) == 0x3cu, "legacy NAND command 0x50 reads from the page spare/OOB area");
 
   bus.write8(port2, 0x10);
+  bus.write8(nand, 0x50);
+  bus.write8(port2, 0x20);
+  for (const auto byte : {0x00u, 0x00u, 0x01u, 0x00u, 0x00u}) {
+    bus.write8(nand, static_cast<std::uint8_t>(byte));
+  }
+  bus.write8(port2, 0x00);
+  expect(bus.read8(nand) == 0xbcu, "legacy NAND command 0x50 supports 5-cycle large-page row addresses");
+
+  bus.write8(port2, 0x10);
   bus.write8(nand, 0x00);
   bus.write8(port2, 0x20);
   for (const auto byte : {0x00u, 0x00u, 0x00u, 0x00u, 0x00u}) {
@@ -2397,6 +2494,62 @@ void test_minimal_nand_large_page_protocol() {
   bus.write8(0x00300102u, 0x01u);
   expect((bus.read8(0x00300102u) & 0x01u) != 0, "NAND ECC enable register stores enable bit");
   expect(bus.read8(0x00300104u) == 0xffu, "NAND ECC parity registers default to erased state");
+}
+
+void test_nand_internal_copyback_copies_page_cache() {
+  static constexpr std::uint32_t port2 = 0x000402d9u;
+  static constexpr std::uint32_t nand = 0x04000000u;
+  static constexpr std::size_t page_data = 2048u;
+  static constexpr std::size_t page_spare = 64u;
+  static constexpr std::size_t page_size = page_data + page_spare;
+
+  std::vector<std::uint8_t> dump(page_size * 3, 0xff);
+  dump[page_size + 0x000] = 0x4b;
+  dump[page_size + 0x001] = 0x46;
+  dump[page_size + 0x17f] = 0x27;
+  dump[page_size + page_data + 6] = 0xd1;
+  dump[page_size + page_data + 7] = 0x05;
+
+  c33::Bus bus;
+  bus.set_nand_dump(std::move(dump));
+
+  bus.write8(port2, 0x10);
+  bus.write8(nand, 0x00);
+  bus.write8(port2, 0x20);
+  for (const auto byte : {0x00u, 0x00u, 0x01u, 0x00u, 0x00u}) {
+    bus.write8(nand, static_cast<std::uint8_t>(byte));
+  }
+  bus.write8(port2, 0x10);
+  bus.write8(nand, 0x35);
+
+  bus.write8(nand, 0x85);
+  bus.write8(port2, 0x20);
+  for (const auto byte : {0x00u, 0x00u, 0x02u, 0x00u, 0x00u}) {
+    bus.write8(nand, static_cast<std::uint8_t>(byte));
+  }
+  bus.write8(port2, 0x10);
+  bus.write8(nand, 0x10);
+
+  bus.write8(nand, 0x00);
+  bus.write8(port2, 0x20);
+  for (const auto byte : {0x00u, 0x00u, 0x02u, 0x00u, 0x00u}) {
+    bus.write8(nand, static_cast<std::uint8_t>(byte));
+  }
+  bus.write8(port2, 0x10);
+  bus.write8(nand, 0x30);
+  bus.write8(port2, 0x00);
+  expect(bus.read8(nand) == 0x4bu, "NAND internal copyback copies source page byte 0");
+  expect(bus.read8(nand) == 0x46u, "NAND internal copyback copies source page byte 1");
+
+  bus.write8(port2, 0x10);
+  bus.write8(nand, 0x50);
+  bus.write8(port2, 0x20);
+  for (const auto byte : {0x06u, 0x00u, 0x02u, 0x00u, 0x00u}) {
+    bus.write8(nand, static_cast<std::uint8_t>(byte));
+  }
+  bus.write8(port2, 0x00);
+  expect(bus.read8(nand) == 0xd1u, "NAND internal copyback copies source OOB byte 6");
+  expect(bus.read8(nand) == 0x05u, "NAND internal copyback copies source OOB byte 7");
 }
 
 void test_nand_ecc_generator_8bit_512_byte_mode() {
@@ -2884,7 +3037,9 @@ int main() {
   test_key_input_transition_interrupt_request();
   test_sleep_wakeup_reasserts_held_key_level();
   test_key_matrix_scan_row_drives_active_low_columns();
-  test_key_matrix_p0_high_columns_raise_port_input_interrupt();
+  test_key_matrix_p0_high_column_4_raises_port_input_interrupt();
+  test_key_matrix_p0_high_column_6_raises_port_input_interrupt();
+  test_key_matrix_any_key_drives_k6_wake_low();
   test_input_ports_read_external_high_when_configured_as_inputs();
   test_itc_enable_registers_mask_reserved_bits();
   test_ad_converter_software_conversion_sets_flags_and_result();
@@ -2903,10 +3058,12 @@ int main() {
   test_delayed_conditional_branch_not_taken_executes_slot();
   test_delayed_relative_call_returns_after_slot();
   test_pushn_popn_roundtrip();
+  test_class0_low_kind_aliases();
   test_single_push_pop_special_and_macclr();
   test_bus_boundary_does_not_wrap();
   test_unknown_access_log_limit();
   test_minimal_nand_large_page_protocol();
+  test_nand_internal_copyback_copies_page_cache();
   test_nand_ecc_generator_8bit_512_byte_mode();
   test_minimal_sdram_initial_register();
   test_area0_internal_ram_mirror();

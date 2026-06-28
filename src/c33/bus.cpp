@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstring>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
@@ -46,6 +47,9 @@ void log_key_matrix_diag(const char *kind, std::uint32_t pc, std::uint32_t addre
                          std::uint8_t sample) {
   static std::ofstream out;
   static unsigned count = 0;
+  if (std::strcmp(kind, "write-scan") == 0 && sample == 0xffu) {
+    return;
+  }
   if (count >= 512u) {
     return;
   }
@@ -60,6 +64,71 @@ void log_key_matrix_diag(const char *kind, std::uint32_t pc, std::uint32_t addre
     }
   }
   out << "[key-matrix " << kind << " pc=0x" << std::hex << std::setw(8)
+      << std::setfill('0') << pc << " addr=0x" << std::setw(8) << address
+      << " value=0x" << std::setw(2) << static_cast<unsigned>(value)
+      << " scan=0x" << std::setw(2) << static_cast<unsigned>(scan_output)
+      << " sample=0x" << std::setw(2) << static_cast<unsigned>(sample)
+      << std::dec << "]\n";
+  out.flush();
+  ++count;
+}
+
+void log_key_state_diag(const char *kind, std::uint32_t pc, std::uint32_t address,
+                        std::uint8_t value, std::uint8_t scan_output,
+                        std::uint8_t sample) {
+  if (address != 0x0228ca4cu && address != 0x0228ca50u && address != 0x0228ca70u &&
+      (address < 0x0228ca74u || address >= 0x0228caf4u)) {
+    return;
+  }
+  if (address >= 0x0228ca74u && address < 0x0228caf4u) {
+    if (sample == 0xffu && value == 0x00u) {
+      return;
+    }
+  }
+  static std::ofstream out;
+  static unsigned count = 0;
+  if (count >= 512u) {
+    return;
+  }
+  if (!out.is_open()) {
+    const char *path = std::getenv("C33_KEY_DIAG_LOG");
+    if (path == nullptr || *path == '\0') {
+      return;
+    }
+    out.open(path, std::ios::out | std::ios::app);
+    if (!out) {
+      return;
+    }
+  }
+  out << "[key-state " << kind << " pc=0x" << std::hex << std::setw(8)
+      << std::setfill('0') << pc << " addr=0x" << std::setw(8) << address
+      << " value=0x" << std::setw(2) << static_cast<unsigned>(value)
+      << " scan=0x" << std::setw(2) << static_cast<unsigned>(scan_output)
+      << " sample=0x" << std::setw(2) << static_cast<unsigned>(sample)
+      << std::dec << "]\n";
+  out.flush();
+  ++count;
+}
+
+void log_io_diag(const char *kind, std::uint32_t pc, std::uint32_t address,
+                 std::uint8_t value, std::uint8_t scan_output,
+                 std::uint8_t sample) {
+  static std::ofstream out;
+  static unsigned count = 0;
+  if (count >= 4096u) {
+    return;
+  }
+  if (!out.is_open()) {
+    const char *path = std::getenv("C33_IO_DIAG_LOG");
+    if (path == nullptr || *path == '\0') {
+      return;
+    }
+    out.open(path, std::ios::out | std::ios::app);
+    if (!out) {
+      return;
+    }
+  }
+  out << "[io " << kind << " pc=0x" << std::hex << std::setw(8)
       << std::setfill('0') << pc << " addr=0x" << std::setw(8) << address
       << " value=0x" << std::setw(2) << static_cast<unsigned>(value)
       << " scan=0x" << std::setw(2) << static_cast<unsigned>(scan_output)
@@ -103,6 +172,7 @@ constexpr std::uint32_t kNandMode = 0x00300103u;
 constexpr std::uint32_t kNandEccParityBase = 0x00300104u;
 constexpr std::uint32_t kNandEccParityEnd = 0x00300109u;
 constexpr std::uint32_t kNandDataAddress = 0x04000000u;
+constexpr std::uint32_t kNandArea5DataAddress = 0x00200000u;
 constexpr std::uint32_t kNandPageDataSize = 2048u;
 constexpr std::uint32_t kNandPageSpareSize = 64u;
 constexpr std::uint32_t kNandPageSize = kNandPageDataSize + kNandPageSpareSize;
@@ -258,6 +328,7 @@ void Bus::set_rom(std::vector<std::uint8_t> rom) {
 
 void Bus::set_nand_dump(std::vector<std::uint8_t> dump) {
   nand_dump_ = std::move(dump);
+  nand_original_dump_ = nand_dump_;
   nand_resource_page_map_.clear();
   nand_ftl_block_map_.clear();
   nand_ftl_block_map_ready_ = false;
@@ -265,6 +336,11 @@ void Bus::set_nand_dump(std::vector<std::uint8_t> dump) {
   nand_current_row_ = 0;
   nand_address_.fill(0);
   nand_address_count_ = 0;
+  nand_program_offset_ = 0;
+  nand_program_data_active_ = false;
+  nand_copyback_pending_ = false;
+  nand_copyback_program_active_ = false;
+  nand_copyback_buffer_.clear();
   nand_id_index_ = 0;
   nand_mode_ = NandMode::Idle;
   reset_nand_ecc();
@@ -289,6 +365,10 @@ void Bus::set_nand_dump_base_end(std::uint32_t offset) {
   nand_resource_page_map_.clear();
   nand_ftl_block_map_.clear();
   nand_ftl_block_map_ready_ = false;
+}
+
+void Bus::set_nand_writable(bool writable) {
+  nand_writable_ = writable;
 }
 
 void Bus::set_nand_trace(std::ostream *trace) {
@@ -325,17 +405,49 @@ void Bus::set_key_input(std::uint8_t k5, std::uint8_t k6) {
   input_interrupts_dirty_ = true;
 }
 
+void Bus::set_key6_input_bit(std::uint8_t bit, bool pressed) {
+  if (bit >= 8u) {
+    return;
+  }
+  const auto mask = static_cast<std::uint8_t>(1u << bit);
+  auto &key6 = peripheral_regs_[kKey6Data - kPeripheralRegsBase];
+  if (pressed) {
+    key6 = static_cast<std::uint8_t>(key6 & ~mask);
+  } else {
+    key6 = static_cast<std::uint8_t>(key6 | mask);
+  }
+  input_interrupts_dirty_ = true;
+}
+
 void Bus::set_key_matrix(std::uint8_t row, std::uint8_t column, bool pressed) {
   if (row >= key_matrix_rows_.size() || column >= 8u) {
     return;
   }
   const auto mask = static_cast<std::uint8_t>(1u << column);
+  const bool was_pressed = (key_matrix_rows_[row] & mask) == 0;
   if (pressed) {
     key_matrix_rows_[row] = static_cast<std::uint8_t>(key_matrix_rows_[row] & ~mask);
   } else {
     key_matrix_rows_[row] = static_cast<std::uint8_t>(key_matrix_rows_[row] | mask);
   }
+  const bool any_pressed =
+      std::any_of(key_matrix_rows_.begin(), key_matrix_rows_.end(), [](std::uint8_t value) { return value != 0xffu; });
+  if (any_pressed) {
+    peripheral_regs_[kKey6Data - kPeripheralRegsBase] =
+        static_cast<std::uint8_t>(peripheral_regs_[kKey6Data - kPeripheralRegsBase] & ~0x01u);
+  } else {
+    peripheral_regs_[kKey6Data - kPeripheralRegsBase] =
+        static_cast<std::uint8_t>(peripheral_regs_[kKey6Data - kPeripheralRegsBase] | 0x01u);
+  }
   update_key_matrix_ports();
+  input_interrupts_dirty_ = true;
+  if (pressed && !was_pressed) {
+    if (column < 4u) {
+      set_interrupt_flag(0x00040280u, static_cast<std::uint8_t>(1u << column));
+    } else {
+      set_interrupt_flag(0x00040287u, static_cast<std::uint8_t>(1u << (column - 2u)));
+    }
+  }
 }
 
 void Bus::set_port0_external_input(std::uint8_t low_mask, std::uint8_t high_mask) {
@@ -649,6 +761,7 @@ void Bus::write8(std::uint32_t address, std::uint8_t value) {
     return;
   case Region::Sdram:
     sdram_[offset] = value;
+    log_key_state_diag("write8", current_pc_, address, value, key_scan_output_, key_matrix_sample());
     return;
   case Region::ExternalLow:
     external_low_[offset] = value;
@@ -680,6 +793,10 @@ void Bus::write16(std::uint32_t address, std::uint16_t value) {
   case Region::Sdram:
     sdram_[offset] = static_cast<std::uint8_t>(value & 0xff);
     sdram_[offset + 1] = static_cast<std::uint8_t>((value >> 8) & 0xff);
+    log_key_state_diag("write16", current_pc_, address, static_cast<std::uint8_t>(value & 0xffu),
+                       key_scan_output_, key_matrix_sample());
+    log_key_state_diag("write16", current_pc_, address + 1u, static_cast<std::uint8_t>((value >> 8) & 0xffu),
+                       key_scan_output_, key_matrix_sample());
     return;
   case Region::ExternalLow:
     external_low_[offset] = static_cast<std::uint8_t>(value & 0xff);
@@ -725,6 +842,11 @@ void Bus::write32(std::uint32_t address, std::uint32_t value) {
     sdram_[offset + 1] = static_cast<std::uint8_t>((value >> 8) & 0xff);
     sdram_[offset + 2] = static_cast<std::uint8_t>((value >> 16) & 0xff);
     sdram_[offset + 3] = static_cast<std::uint8_t>((value >> 24) & 0xff);
+    for (std::uint32_t byte = 0; byte < 4u; ++byte) {
+      log_key_state_diag("write32", current_pc_, address + byte,
+                         static_cast<std::uint8_t>((value >> (byte * 8u)) & 0xffu),
+                         key_scan_output_, key_matrix_sample());
+    }
     return;
   case Region::ExternalLow:
     external_low_[offset] = static_cast<std::uint8_t>(value & 0xff);
@@ -841,6 +963,7 @@ bool Bus::is_handled_io8(std::uint32_t address) const {
   case kNandMode:
     return true;
   case kNandDataAddress:
+  case kNandArea5DataAddress:
     return true;
   default:
     return address >= kNandEccParityBase && address <= kNandEccParityEnd;
@@ -902,7 +1025,7 @@ std::uint8_t Bus::read_io8(std::uint32_t address) {
   if (address >= kUsbRegsBase && address < kUsbRegsBase + usb_regs_.size()) {
     const auto offset = static_cast<std::size_t>(address - kUsbRegsBase);
     if (offset == kUsbVbusStatus) {
-      return static_cast<std::uint8_t>(usb_regs_[offset] | 0x80u);
+      return static_cast<std::uint8_t>(usb_regs_[offset] & 0x80u);
     }
     if (offset >= kUsbCpuJoinRead && offset <= kUsbCpuWriteRemainLow) {
       switch (offset) {
@@ -960,8 +1083,12 @@ std::uint8_t Bus::read_io8(std::uint32_t address) {
     return area_access_;
   case kPenPortData: {
     auto raw = extended_io_regs_[kPenPortData - kExtendedIoRegsBase];
-    return touch_dout_ ? static_cast<std::uint8_t>(raw | 0x10u)
-                       : static_cast<std::uint8_t>(raw & ~0x10u);
+    const auto value = touch_dout_ ? static_cast<std::uint8_t>(raw | 0x10u)
+                                   : static_cast<std::uint8_t>(raw & ~0x10u);
+    if (io_diagnostics_enabled_) {
+      log_io_diag("read", current_pc_, address, value, key_scan_output_, key_matrix_sample());
+    }
+    return value;
   }
   case kP51Data:
     return p51_data_;
@@ -978,6 +1105,7 @@ std::uint8_t Bus::read_io8(std::uint32_t address) {
   case kNandMode:
     return nand_mode_reg_;
   case kNandDataAddress:
+  case kNandArea5DataAddress:
     return read_nand8();
   default:
     if (address >= kNandEccParityBase && address <= kNandEccParityEnd) {
@@ -996,16 +1124,38 @@ std::uint8_t Bus::read_io8(std::uint32_t address) {
       const auto raw = static_cast<std::uint8_t>(peripheral_regs_[address - kPeripheralRegsBase] & 0x1fu);
       const auto sample = key_matrix_sample();
       const auto value = static_cast<std::uint8_t>((raw & 0x10u) | (raw & sample & 0x0fu));
+      if (io_diagnostics_enabled_) {
+        log_io_diag("read", current_pc_, address, value, key_scan_output_, sample);
+      }
+      return value;
+    }
+    if (address == kKey6Data) {
+      const auto value = peripheral_regs_[address - kPeripheralRegsBase];
+      if (io_diagnostics_enabled_) {
+        log_io_diag("read", current_pc_, address, value, key_scan_output_, key_matrix_sample());
+      }
       return value;
     }
     if (address == kPort0Data) {
-      return port0_data_sample();
+      const auto value = port0_data_sample();
+      if (io_diagnostics_enabled_) {
+        log_io_diag("read", current_pc_, address, value, key_scan_output_, key_matrix_sample());
+      }
+      return value;
     }
     if (address == kPort1Data) {
-      return port1_data_sample();
+      const auto value = port1_data_sample();
+      if (io_diagnostics_enabled_) {
+        log_io_diag("read", current_pc_, address, value, key_scan_output_, key_matrix_sample());
+      }
+      return value;
     }
     if (address == kPort3Data) {
-      return port3_data_sample();
+      const auto value = port3_data_sample();
+      if (io_diagnostics_enabled_) {
+        log_io_diag("read", current_pc_, address, value, key_scan_output_, key_matrix_sample());
+      }
+      return value;
     }
     if (is_ad_register(address)) {
       return read_ad8(address);
@@ -1268,6 +1418,7 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
     nand_mode_reg_ = value & 0x01u;
     return;
   case kNandDataAddress:
+  case kNandArea5DataAddress:
     write_nand8(value);
     return;
   default:
@@ -1367,6 +1518,9 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
     }
     if (address >= kPortInputSelectLow && address <= kPortInputEdgeLevel) {
       peripheral_regs_[address - kPeripheralRegsBase] = value;
+      if (io_diagnostics_enabled_) {
+        log_io_diag("write", current_pc_, address, value, key_scan_output_, key_matrix_sample());
+      }
       for (std::size_t factor = 0; factor < port_input_previous_.size(); ++factor) {
         port_input_previous_[factor] = port_input_sample(factor);
       }
@@ -1376,12 +1530,22 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
     if (address == kKeyInputSelect || address == kKeyInputCompare0 || address == kKeyInputCompare1 ||
         address == kKeyInputMask0 || address == kKeyInputMask1) {
       peripheral_regs_[address - kPeripheralRegsBase] = value;
+      if (io_diagnostics_enabled_) {
+        log_io_diag("write", current_pc_, address, value, key_scan_output_, key_matrix_sample());
+      }
       refresh_key_input_match_latches();
       input_interrupts_dirty_ = true;
       return;
     }
     if (address >= kPeripheralRegsBase && address < kPeripheralRegsBase + peripheral_regs_.size()) {
       peripheral_regs_[address - kPeripheralRegsBase] = value;
+      if (address == kKey5Data || address == kKey6Data || address == kPort0Data || address == kPort0Control ||
+          address == kPort1Data || address == kPort1Control || address == kPort2Data || address == kPort2Ext ||
+          address == kPort3Data || address == kPort3Control) {
+        if (io_diagnostics_enabled_) {
+          log_io_diag("write", current_pc_, address, value, key_scan_output_, key_matrix_sample());
+        }
+      }
       if (address == kPort1Data) {
         update_touch_serial_from_ports(extended_io_regs_[kPenPortData - kExtendedIoRegsBase], value);
       }
@@ -1410,6 +1574,9 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
     if (address >= kExtendedIoRegsBase && address < kExtendedIoRegsBase + extended_io_regs_.size()) {
       extended_io_regs_[address - kExtendedIoRegsBase] = value;
       if (address == kPenPortData) {
+        if (io_diagnostics_enabled_) {
+          log_io_diag("write", current_pc_, address, value, key_scan_output_, key_matrix_sample());
+        }
         const bool cs_high = (value & 0x02u) != 0;
         if (cs_high) {
           reset_vs1003_spi_transaction();
@@ -1424,6 +1591,9 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
       if (address == kKeyScanOutput) {
         key_scan_output_ = value;
         update_key_matrix_ports();
+        if (io_diagnostics_enabled_) {
+          log_io_diag("write", current_pc_, address, value, key_scan_output_, key_matrix_sample());
+        }
         log_key_matrix_diag("write-scan", current_pc_, address, value, key_scan_output_, key_matrix_sample());
       }
       return;
@@ -1773,8 +1943,10 @@ std::uint8_t Bus::port0_data_sample() const {
   const auto external = static_cast<std::uint8_t>(
       (external_raw & ~port0_external_low_mask_) | port0_external_high_mask_);
   auto sample = static_cast<std::uint8_t>((raw & control) | (external & ~control));
-  return pen_down_ ? static_cast<std::uint8_t>(sample & ~0x40u)
-                   : static_cast<std::uint8_t>(sample | 0x40u);
+  if (pen_down_) {
+    sample = static_cast<std::uint8_t>(sample & ~0x40u);
+  }
+  return sample;
 }
 
 void Bus::update_touch_serial_from_ports(std::uint8_t pen_port, std::uint8_t port1) {
@@ -2449,6 +2621,8 @@ void Bus::write_nand8(std::uint8_t value) {
       nand_mode_ = NandMode::ReadSetup;
       nand_address_.fill(0);
       nand_address_count_ = 0;
+      nand_program_data_active_ = false;
+      nand_copyback_program_active_ = false;
       return;
     case 0x30:
       update_nand_read_offset();
@@ -2456,6 +2630,7 @@ void Bus::write_nand8(std::uint8_t value) {
       return;
       case 0x35:
         update_nand_read_offset();
+        capture_nand_copyback_source();
         nand_mode_ = NandMode::ReadData;
         return;
       case 0x05:
@@ -2481,11 +2656,16 @@ void Bus::write_nand8(std::uint8_t value) {
       nand_mode_ = NandMode::ProgramSetup;
       nand_address_.fill(0);
       nand_address_count_ = 0;
+      nand_program_data_active_ = false;
+      nand_copyback_pending_ = false;
+      nand_copyback_program_active_ = false;
       return;
     case 0x85:
       nand_mode_ = NandMode::ProgramSetup;
       nand_address_.fill(0);
       nand_address_count_ = 0;
+      nand_program_data_active_ = false;
+      nand_copyback_program_active_ = nand_copyback_pending_;
       return;
     case 0x90:
       nand_mode_ = NandMode::ReadId;
@@ -2494,6 +2674,12 @@ void Bus::write_nand8(std::uint8_t value) {
       nand_address_count_ = 0;
       return;
     case 0x10:
+      if (nand_copyback_program_active_ && !nand_program_data_active_) {
+        commit_nand_copyback();
+      }
+      nand_program_data_active_ = false;
+      nand_copyback_pending_ = false;
+      nand_copyback_program_active_ = false;
       nand_mode_ = NandMode::ReadStatus;
       return;
     case 0x60:
@@ -2502,6 +2688,9 @@ void Bus::write_nand8(std::uint8_t value) {
       nand_address_count_ = 0;
       return;
     case 0xd0:
+      if (nand_mode_ == NandMode::EraseSetup) {
+        erase_nand_block();
+      }
       nand_mode_ = NandMode::ReadStatus;
       return;
     case 0xff:
@@ -2510,13 +2699,16 @@ void Bus::write_nand8(std::uint8_t value) {
       nand_address_count_ = 0;
       nand_id_index_ = 0;
       nand_read_offset_ = 0;
+      nand_program_data_active_ = false;
+      nand_copyback_pending_ = false;
+      nand_copyback_program_active_ = false;
       return;
     default:
       return;
     }
   }
 
-  if (ale) {
+    if (ale) {
     if (nand_address_count_ < nand_address_.size()) {
       nand_address_[nand_address_count_] = value;
       nand_address_count_ += 1;
@@ -2524,11 +2716,171 @@ void Bus::write_nand8(std::uint8_t value) {
     if (nand_mode_ == NandMode::ReadId) {
       nand_id_index_ = 0;
     }
+    if (nand_mode_ == NandMode::ProgramSetup && nand_address_count_ >= 5u) {
+      nand_current_row_ = nand_address_row();
+    }
+    return;
+  }
+
+  if (nand_mode_ == NandMode::ProgramSetup) {
+    program_nand_byte(value);
   }
 
   if (nand_ecc_enable_ != 0) {
     update_nand_ecc(value);
   }
+}
+
+std::uint32_t Bus::nand_address_column() const {
+  if (nand_address_count_ >= 5) {
+    return static_cast<std::uint32_t>(nand_address_[0]) |
+           (static_cast<std::uint32_t>(nand_address_[1]) << 8);
+  }
+  if (nand_address_count_ >= 4) {
+    return nand_address_[0];
+  }
+  return 0;
+}
+
+std::uint32_t Bus::nand_address_row() const {
+  if (nand_address_count_ >= 5) {
+    return static_cast<std::uint32_t>(nand_address_[2]) |
+           (static_cast<std::uint32_t>(nand_address_[3]) << 8) |
+           (static_cast<std::uint32_t>(nand_address_[4]) << 16);
+  }
+  if (nand_address_count_ >= 4) {
+    return static_cast<std::uint32_t>(nand_address_[1]) |
+           (static_cast<std::uint32_t>(nand_address_[2]) << 8) |
+           (static_cast<std::uint32_t>(nand_address_[3]) << 16);
+  }
+  if (nand_address_count_ >= 3) {
+    return static_cast<std::uint32_t>(nand_address_[0]) |
+           (static_cast<std::uint32_t>(nand_address_[1]) << 8) |
+           (static_cast<std::uint32_t>(nand_address_[2]) << 16);
+  }
+  if (nand_address_count_ >= 2) {
+    return nand_address_[1];
+  }
+  return 0;
+}
+
+std::uint32_t Bus::nand_program_column() const {
+  if (nand_address_count_ >= 2) {
+    return static_cast<std::uint32_t>(nand_address_[0]) |
+           (static_cast<std::uint32_t>(nand_address_[1]) << 8);
+  }
+  if (nand_address_count_ >= 1) {
+    return nand_address_[0];
+  }
+  return 0;
+}
+
+void Bus::begin_nand_program_data() {
+  const auto column = nand_program_column();
+  const auto row = nand_address_count_ >= 5u ? nand_address_row() : nand_current_row_;
+  nand_current_row_ = row;
+  nand_program_offset_ = row * kNandPageSize + column;
+  nand_program_data_active_ = true;
+}
+
+void Bus::program_nand_byte(std::uint8_t value) {
+  if (nand_dump_.empty()) {
+    return;
+  }
+  nand_copyback_program_active_ = false;
+  if (!nand_program_data_active_) {
+    begin_nand_program_data();
+    if (nand_trace_ != nullptr) {
+      (*nand_trace_) << "program row=0x" << std::hex << std::setw(6) << std::setfill('0')
+                     << nand_current_row_ << " offset=0x" << std::setw(8)
+                     << nand_program_offset_ << " writable=" << std::dec << (nand_writable_ ? 1 : 0)
+                     << "\n";
+    }
+  }
+  if (!nand_writable_) {
+    nand_program_offset_ += 1;
+    return;
+  }
+  if (nand_program_offset_ < nand_dump_.size()) {
+    // Keep the loaded dump writable as an in-memory filesystem image. The
+    // firmware rewrites FAT/FTL metadata during first boot without issuing an
+    // erase for every page it touches, so strict NAND bitwise programming would
+    // leave stale directory state visible forever.
+    nand_dump_[static_cast<std::size_t>(nand_program_offset_)] = value;
+    nand_resource_page_map_.clear();
+    nand_ftl_block_map_ready_ = false;
+  }
+  nand_program_offset_ += 1;
+}
+
+void Bus::capture_nand_copyback_source() {
+  nand_copyback_pending_ = false;
+  nand_copyback_program_active_ = false;
+  nand_copyback_buffer_.clear();
+  if (nand_dump_.empty()) {
+    return;
+  }
+  const auto row = nand_current_row_;
+  const auto source = static_cast<std::uint64_t>(row) * kNandPageSize;
+  if (source >= nand_dump_.size()) {
+    return;
+  }
+  const auto size = static_cast<std::size_t>(
+      std::min<std::uint64_t>(kNandPageSize, static_cast<std::uint64_t>(nand_dump_.size()) - source));
+  nand_copyback_buffer_.assign(nand_dump_.begin() + static_cast<std::ptrdiff_t>(source),
+                               nand_dump_.begin() + static_cast<std::ptrdiff_t>(source + size));
+  if (nand_copyback_buffer_.size() < kNandPageSize) {
+    nand_copyback_buffer_.resize(kNandPageSize, 0xffu);
+  }
+  nand_copyback_pending_ = true;
+  if (nand_trace_ != nullptr) {
+    (*nand_trace_) << "copyback-source row=0x" << std::hex << std::setw(6) << std::setfill('0') << row
+                   << " offset=0x" << std::setw(8) << source << std::dec << std::setfill(' ') << "\n";
+  }
+}
+
+void Bus::commit_nand_copyback() {
+  if (nand_dump_.empty() || nand_copyback_buffer_.empty()) {
+    return;
+  }
+  const auto row = nand_address_count_ >= 5u ? nand_address_row() : nand_current_row_;
+  const auto column = nand_program_column();
+  const auto target = static_cast<std::uint64_t>(row) * kNandPageSize + column;
+  if (nand_trace_ != nullptr) {
+    (*nand_trace_) << "copyback-dest row=0x" << std::hex << std::setw(6) << std::setfill('0') << row
+                   << " column=0x" << std::setw(4) << column
+                   << " offset=0x" << std::setw(8) << target
+                   << " writable=" << std::dec << (nand_writable_ ? 1 : 0) << std::setfill(' ') << "\n";
+  }
+  if (!nand_writable_ || target >= nand_dump_.size()) {
+    return;
+  }
+  const auto size = static_cast<std::size_t>(
+      std::min<std::uint64_t>(nand_copyback_buffer_.size(), static_cast<std::uint64_t>(nand_dump_.size()) - target));
+  std::copy_n(nand_copyback_buffer_.begin(), size, nand_dump_.begin() + static_cast<std::ptrdiff_t>(target));
+  nand_resource_page_map_.clear();
+  nand_ftl_block_map_ready_ = false;
+}
+
+void Bus::erase_nand_block() {
+  if (nand_dump_.empty() || !nand_writable_) {
+    return;
+  }
+  const auto row = nand_address_row();
+  const auto block_start_row = row - (row % kNandRowsPerFtlBlock);
+  const auto start = static_cast<std::uint64_t>(block_start_row) * kNandPageSize;
+  const auto end = std::min<std::uint64_t>(start + static_cast<std::uint64_t>(kNandRowsPerFtlBlock) * kNandPageSize,
+                                           nand_dump_.size());
+  if (nand_trace_ != nullptr) {
+    (*nand_trace_) << "erase row=0x" << std::hex << std::setw(6) << std::setfill('0') << row
+                   << " block_start_row=0x" << std::setw(6) << block_start_row
+                   << " offset=0x" << std::setw(8) << start << "\n";
+  }
+  for (std::uint64_t offset = start; offset < end; ++offset) {
+    nand_dump_[static_cast<std::size_t>(offset)] = 0xffu;
+  }
+  nand_resource_page_map_.clear();
+  nand_ftl_block_map_ready_ = false;
 }
 
 std::uint8_t Bus::nand_byte_at(std::uint32_t physical_offset) const {
@@ -2537,6 +2889,66 @@ std::uint8_t Bus::nand_byte_at(std::uint32_t physical_offset) const {
   }
 
   auto dump_offset = static_cast<std::uint64_t>(physical_offset);
+  auto ensure_ftl_block_map = [&]() {
+    if (nand_ftl_block_map_ready_) {
+      return;
+    }
+    const auto total_rows =
+        static_cast<std::uint32_t>((nand_original_dump_.size() - std::min<std::uint64_t>(nand_dump_base_offset_,
+                                                                                         nand_original_dump_.size())) /
+                                   kNandPageSize);
+    const auto total_blocks = total_rows / kNandRowsPerFtlBlock;
+    // The 9288T full dump stores the FAT volume near logical 0x4000, and the
+    // reference FTL scan accepts mapped blocks starting at physical block 1.
+    const auto start_block = 1u;
+    nand_ftl_block_map_.assign(total_blocks, 0);
+    for (std::uint32_t physical_block = start_block; physical_block < total_blocks; ++physical_block) {
+      const auto spare_offset = static_cast<std::uint64_t>(nand_dump_base_offset_) +
+                                static_cast<std::uint64_t>(physical_block) * kNandRowsPerFtlBlock *
+                                    kNandPageSize +
+                                kNandPageDataSize;
+      if (spare_offset + 8u > nand_original_dump_.size()) {
+        break;
+      }
+      const auto status =
+          static_cast<std::uint16_t>(nand_original_dump_[static_cast<std::size_t>(spare_offset + 6u)] |
+                                     (static_cast<std::uint16_t>(
+                                          nand_original_dump_[static_cast<std::size_t>(spare_offset + 7u)])
+                                      << 8u));
+      if (status == 0xffffu || status == 0xffeeu || (std::popcount(status) & 1) != 0) {
+        continue;
+      }
+      const auto logical_block = static_cast<std::uint32_t>(status >> 1u);
+      if (logical_block >= nand_ftl_block_map_.size()) {
+        continue;
+      }
+      bool current_block_invalid = false;
+      if (nand_ftl_block_map_[logical_block] != 0) {
+        for (std::uint32_t sector = 0; sector < kNandSectorsPerFtlBlock; ++sector) {
+          const auto row = physical_block * kNandRowsPerFtlBlock + sector / kNandSectorsPerPage;
+          const auto spare_column = (sector % kNandSectorsPerPage) * (kNandPageSpareSize / kNandSectorsPerPage);
+          const auto spare_flag_offset =
+              static_cast<std::uint64_t>(nand_dump_base_offset_) + static_cast<std::uint64_t>(row) *
+                                                                    kNandPageSize +
+              kNandPageDataSize + spare_column + 1u;
+          if (spare_flag_offset >= nand_original_dump_.size()) {
+            current_block_invalid = true;
+            break;
+          }
+          const auto flag = nand_original_dump_[static_cast<std::size_t>(spare_flag_offset)];
+          if (flag != 0xffu && flag != 0x00u) {
+            current_block_invalid = true;
+            break;
+          }
+        }
+      }
+      if (!current_block_invalid) {
+        nand_ftl_block_map_[logical_block] = static_cast<std::uint16_t>(physical_block);
+      }
+    }
+    nand_ftl_block_map_ready_ = true;
+  };
+
   const bool remap_enabled = nand_dump_base_start_ < nand_dump_base_end_;
   if (remap_enabled && physical_offset >= nand_dump_base_start_ && physical_offset < nand_dump_base_end_) {
     const auto logical_offset = physical_offset - nand_dump_base_start_;
@@ -2548,22 +2960,22 @@ std::uint8_t Bus::nand_byte_at(std::uint32_t physical_offset) const {
 
       if (!nand_ftl_block_map_ready_) {
         const auto total_rows =
-            static_cast<std::uint32_t>((nand_dump_.size() - std::min<std::uint64_t>(nand_dump_base_offset_,
-                                                                                    nand_dump_.size())) /
+            static_cast<std::uint32_t>((nand_original_dump_.size() - std::min<std::uint64_t>(nand_dump_base_offset_,
+                                                                                             nand_original_dump_.size())) /
                                        kNandPageSize);
         const auto total_blocks = total_rows / kNandRowsPerFtlBlock;
-        const auto start_block = kNandSystemReservedBytes / (kNandPageDataSize * kNandRowsPerFtlBlock);
+        const auto start_block = 1u;
         nand_ftl_block_map_.assign(total_blocks, 0);
         for (std::uint32_t physical_block = start_block; physical_block < total_blocks; ++physical_block) {
           const auto spare_offset = static_cast<std::uint64_t>(nand_dump_base_offset_) +
               static_cast<std::uint64_t>(physical_block) * kNandRowsPerFtlBlock * kNandPageSize + kNandPageDataSize;
-          if (spare_offset + 8u > nand_dump_.size()) {
+          if (spare_offset + 8u > nand_original_dump_.size()) {
             break;
           }
           const auto status =
-              static_cast<std::uint16_t>(nand_dump_[static_cast<std::size_t>(spare_offset + 6u)] |
+              static_cast<std::uint16_t>(nand_original_dump_[static_cast<std::size_t>(spare_offset + 6u)] |
                                          (static_cast<std::uint16_t>(
-                                              nand_dump_[static_cast<std::size_t>(spare_offset + 7u)])
+                                              nand_original_dump_[static_cast<std::size_t>(spare_offset + 7u)])
                                           << 8u));
           if (status == 0xffffu || status == 0xffeeu || (std::popcount(status) & 1) != 0) {
             continue;
@@ -2578,11 +2990,11 @@ std::uint8_t Bus::nand_byte_at(std::uint32_t physical_offset) const {
                 const auto spare_flag_offset =
                     static_cast<std::uint64_t>(nand_dump_base_offset_) +
                     static_cast<std::uint64_t>(row) * kNandPageSize + kNandPageDataSize + spare_column + 1u;
-                if (spare_flag_offset >= nand_dump_.size()) {
+                if (spare_flag_offset >= nand_original_dump_.size()) {
                   current_block_invalid = true;
                   break;
                 }
-                const auto flag = nand_dump_[static_cast<std::size_t>(spare_flag_offset)];
+                const auto flag = nand_original_dump_[static_cast<std::size_t>(spare_flag_offset)];
                 if (flag != 0xffu && flag != 0x00u) {
                   current_block_invalid = true;
                   break;
@@ -2704,7 +3116,13 @@ void Bus::update_nand_random_read_offset() {
 void Bus::update_nand_spare_read_offset() {
   std::uint32_t column = 0;
   std::uint32_t row = 0;
-  if (nand_address_count_ >= 4) {
+  if (nand_address_count_ >= 5) {
+    column = static_cast<std::uint32_t>(nand_address_[0]) |
+             (static_cast<std::uint32_t>(nand_address_[1]) << 8);
+    row = static_cast<std::uint32_t>(nand_address_[2]) |
+          (static_cast<std::uint32_t>(nand_address_[3]) << 8) |
+          (static_cast<std::uint32_t>(nand_address_[4]) << 16);
+  } else if (nand_address_count_ >= 4) {
     column = nand_address_[0];
     row = static_cast<std::uint32_t>(nand_address_[1]) |
           (static_cast<std::uint32_t>(nand_address_[2]) << 8) |

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <cstring>
 #include <cstdio>
@@ -57,6 +58,7 @@ struct VramImageDumpRequest {
   std::uint32_t height = 0;
   std::uint32_t bpp = 0;
   std::uint32_t offset = 0;
+  std::uint32_t source_width = 0;
   std::uint32_t live_interval = 0;
   bool bmp = false;
   bool lcdc = false;
@@ -77,6 +79,24 @@ struct MatrixKeyRequest {
   std::uint8_t column = 0;
 };
 
+class ScopedBusIoDiagnostics {
+public:
+  ScopedBusIoDiagnostics(c33::Bus &bus, bool enabled) : bus_(bus), previous_(bus.io_diagnostics_enabled()) {
+    bus_.set_io_diagnostics_enabled(enabled);
+  }
+
+  ScopedBusIoDiagnostics(const ScopedBusIoDiagnostics &) = delete;
+  ScopedBusIoDiagnostics &operator=(const ScopedBusIoDiagnostics &) = delete;
+
+  ~ScopedBusIoDiagnostics() {
+    bus_.set_io_diagnostics_enabled(previous_);
+  }
+
+private:
+  c33::Bus &bus_;
+  bool previous_;
+};
+
 struct StopPcHitRequest {
   std::uint32_t pc = 0;
   std::uint64_t count = 1;
@@ -90,12 +110,12 @@ struct StopRegisterValueRequest {
 constexpr std::array<std::uint8_t, 64> kDream9288TKeyCodes = {
     0x71, 0x73, 0x39, 0x00, 0x3f, 0x24, 0x09, 0x3b,
     0x02, 0x10, 0x00, 0x00, 0x6f, 0x25, 0x0a, 0x74,
-    0x03, 0x11, 0x1e, 0x70, 0x78, 0x26, 0x0b, 0x75,
+    0x03, 0x11, 0x1e, 0x78, 0x70, 0x26, 0x0b, 0x75,
     0x04, 0x12, 0x1f, 0x2c, 0x57, 0x68, 0x40, 0x76,
     0x05, 0x13, 0x20, 0x2d, 0x01, 0x31, 0x17, 0x79,
     0x06, 0x14, 0x21, 0x2e, 0x1c, 0x32, 0x18, 0x00,
-    0x07, 0x15, 0x22, 0x2f, 0x69, 0x67, 0x19, 0x00,
-    0x08, 0x16, 0x23, 0x30, 0x6c, 0x6d, 0x72, 0x6a,
+    0x07, 0x15, 0x22, 0x2f, 0x69, 0x72, 0x19, 0x00,
+    0x08, 0x16, 0x23, 0x30, 0x6c, 0x6d, 0x67, 0x6a,
 };
 
 struct Options {
@@ -112,7 +132,7 @@ struct Options {
   std::uint32_t sdram_size = 0;
   std::uint32_t nand_dump_base_offset = 0;
   std::uint32_t nand_dump_base_start = 0;
-  std::uint32_t nand_dump_base_end = 0xffffffffu;
+  std::uint32_t nand_dump_base_end = 0;
   std::uint32_t max_unknown_accesses = 0;
   std::uint32_t trace_tail = 0;
   std::uint32_t peripheral_quantum = 1;
@@ -157,6 +177,7 @@ struct Options {
   bool force_9288t_tp_calibration_ok = false;
   bool uart_log_pc = false;
   bool disable_power_on_music = false;
+  bool nand_read_only = false;
   std::vector<MemoryDumpRequest> memory_dumps;
   std::vector<BinaryMemoryDumpRequest> binary_memory_dumps;
   std::vector<MemoryDumpRequest> memory_watches;
@@ -267,6 +288,9 @@ struct ByteCopySkipResult {
   std::uint32_t final_destination = 0;
   std::uint64_t bytes = 0;
   std::uint64_t instructions = 0;
+  std::uint32_t sp = 0;
+  bool stack_overlap = false;
+  bool skipped = true;
 };
 
 struct ByteFillSkipResult {
@@ -318,7 +342,7 @@ void usage() {
                "              [--load-nand-boot-page ADDR FILE PAGE]\n"
                "              [--dump-vram-bmp FILE WIDTH HEIGHT BPP OFFSET]\n"
                "              [--dump-vram-ppm FILE WIDTH HEIGHT BPP OFFSET]\n"
-               "              [--live-vram-bmp FILE WIDTH HEIGHT BPP OFFSET INTERVAL_STEPS]\n"
+               "              [--live-vram-bmp FILE WIDTH HEIGHT BPP OFFSET INTERVAL_STEPS [SOURCE_WIDTH]]\n"
                "              [--dump-lcdc-bmp FILE WIDTH HEIGHT] (use 0 0 for LCDC size)\n"
                "              [--live-lcdc-bmp FILE WIDTH HEIGHT INTERVAL_STEPS] (use 0 0 for LCDC size)\n"
                "              [--live-status-js FILE INTERVAL_STEPS]\n"
@@ -339,7 +363,8 @@ void usage() {
               "              [--hook-printf ADDR] [--debug-output FILE] [--uart-log FILE] [--uart-log-pc]\n"
               "              [--nand-trace-log FILE] [--nand-dump-base-offset OFFSET]\n"
               "              [--nand-dump-base-start OFFSET] [--nand-dump-base-end OFFSET]\n"
-               "              [--load-nand-raw-boot ADDR FILE PAGE] [--nand-dump FILE] [rom.bin]\n";
+              "              [--nand-read-only]\n"
+              "              [--load-nand-raw-boot ADDR FILE PAGE] [--nand-dump FILE] [rom.bin]\n";
 }
 
 bool parse_u32(const std::string &text, std::uint32_t &value) {
@@ -687,6 +712,8 @@ bool parse_args(int argc, char **argv, Options &options) {
       if (++i >= argc || !parse_u32(argv[i], options.nand_dump_base_end)) {
         return false;
       }
+    } else if (arg == "--nand-read-only") {
+      options.nand_read_only = true;
     } else if (arg == "--dump-vram-bmp" || arg == "--dump-vram-ppm") {
       if (i + 5 >= argc) {
         return false;
@@ -710,6 +737,11 @@ bool parse_args(int argc, char **argv, Options &options) {
           !parse_u32(argv[++i], dump.bpp) || !parse_u32(argv[++i], dump.offset) ||
           !parse_u32(argv[++i], dump.live_interval) || dump.live_interval == 0) {
         return false;
+      }
+      if (i + 1 < argc && argv[i + 1][0] != '-') {
+        if (!parse_u32(argv[++i], dump.source_width) || dump.source_width < dump.width) {
+          return false;
+        }
       }
       options.vram_image_dumps.push_back(std::move(dump));
     } else if (arg == "--dump-lcdc-bmp") {
@@ -1079,18 +1111,50 @@ void apply_live_input_file(c33::Bus &bus, const LiveInputRequest &request, std::
     std::uint16_t height = 240;
     bool active = false;
   };
+  struct KeyLatch {
+    std::uint64_t last_id = 0;
+    std::uint64_t release_step = 0;
+    std::uint8_t row = 0;
+    std::uint8_t column = 0;
+    bool active = false;
+  };
+  struct Key6Latch {
+    std::uint64_t last_id = 0;
+    std::uint64_t release_step = 0;
+    std::uint8_t bit = 0;
+    bool active = false;
+  };
   static TapLatch tap_latch;
+  static KeyLatch key_latch;
+  static Key6Latch key6_latch;
   constexpr std::uint64_t kTapSettleSteps = 250000ull;
   constexpr std::uint64_t kTapHoldSteps = 2500000ull;
+  constexpr std::uint64_t kKeyStepsPerMs = 2500ull;
+  constexpr std::uint64_t kKeyMinHoldSteps = 500000ull;
+  constexpr std::uint64_t kKeyMaxHoldSteps = 10000000ull;
 
   for (std::uint8_t row = 0; row < 8u; ++row) {
     for (std::uint8_t column = 0; column < 8u; ++column) {
       bus.set_key_matrix(row, column, false);
     }
   }
+  bus.set_key6_input_bit(3, false);
+  bus.set_key6_input_bit(4, false);
 
   std::ifstream file(request.path, std::ios::in | std::ios::binary);
   if (!file) {
+    if (key_latch.active) {
+      key_latch.active = executed_steps < key_latch.release_step;
+      if (key_latch.active) {
+        bus.set_key_matrix(key_latch.row, key_latch.column, true);
+      }
+    }
+    if (key6_latch.active) {
+      key6_latch.active = executed_steps < key6_latch.release_step;
+      if (key6_latch.active) {
+        bus.set_key6_input_bit(key6_latch.bit, true);
+      }
+    }
     if (tap_latch.active) {
       const auto down = executed_steps >= tap_latch.press_step && executed_steps < tap_latch.release_step;
       bus.set_pen_input(down, tap_latch.x, tap_latch.y, tap_latch.width, tap_latch.height);
@@ -1147,6 +1211,64 @@ void apply_live_input_file(c33::Bus &bus, const LiveInputRequest &request, std::
         tap_latch.width = static_cast<std::uint16_t>(std::min<std::uint32_t>(std::max<std::uint32_t>(width, 1u), 0xffffu));
         tap_latch.height =
             static_cast<std::uint16_t>(std::min<std::uint32_t>(std::max<std::uint32_t>(height, 1u), 0xffffu));
+      }
+      continue;
+    }
+
+    if (token.rfind("key:", 0) == 0) {
+      const auto first = token.find(':', 4);
+      const auto second = first == std::string::npos ? std::string::npos : token.find(':', first + 1);
+      const auto third = second == std::string::npos ? std::string::npos : token.find(':', second + 1);
+      if (first == std::string::npos || second == std::string::npos || third == std::string::npos) {
+        continue;
+      }
+      std::uint32_t id = 0;
+      std::uint32_t row = 0;
+      std::uint32_t column = 0;
+      std::uint32_t hold_ms = 0;
+      if (!parse_u32(token.substr(4, first - 4), id) ||
+          !parse_u32(token.substr(first + 1, second - first - 1), row) ||
+          !parse_u32(token.substr(second + 1, third - second - 1), column) ||
+          !parse_u32(token.substr(third + 1), hold_ms)) {
+        continue;
+      }
+      if (id != 0 && id != key_latch.last_id && row < 8u && column < 8u) {
+        const auto hold_steps =
+            std::min<std::uint64_t>(kKeyMaxHoldSteps,
+                                    std::max<std::uint64_t>(kKeyMinHoldSteps,
+                                                            static_cast<std::uint64_t>(hold_ms) * kKeyStepsPerMs));
+        key_latch.last_id = id;
+        key_latch.active = true;
+        key_latch.release_step = executed_steps + hold_steps;
+        key_latch.row = static_cast<std::uint8_t>(row);
+        key_latch.column = static_cast<std::uint8_t>(column);
+      }
+      continue;
+    }
+
+    if (token.rfind("key6:", 0) == 0) {
+      const auto first = token.find(':', 5);
+      const auto second = first == std::string::npos ? std::string::npos : token.find(':', first + 1);
+      if (first == std::string::npos || second == std::string::npos) {
+        continue;
+      }
+      std::uint32_t id = 0;
+      std::uint32_t bit = 0;
+      std::uint32_t hold_ms = 0;
+      if (!parse_u32(token.substr(5, first - 5), id) ||
+          !parse_u32(token.substr(first + 1, second - first - 1), bit) ||
+          !parse_u32(token.substr(second + 1), hold_ms)) {
+        continue;
+      }
+      if (id != 0 && id != key6_latch.last_id && bit < 8u) {
+        const auto hold_steps =
+            std::min<std::uint64_t>(kKeyMaxHoldSteps,
+                                    std::max<std::uint64_t>(kKeyMinHoldSteps,
+                                                            static_cast<std::uint64_t>(hold_ms) * kKeyStepsPerMs));
+        key6_latch.last_id = id;
+        key6_latch.active = true;
+        key6_latch.release_step = executed_steps + hold_steps;
+        key6_latch.bit = static_cast<std::uint8_t>(bit);
       }
       continue;
     }
@@ -1210,6 +1332,19 @@ void apply_live_input_file(c33::Bus &bus, const LiveInputRequest &request, std::
     }
     if (row < 8u && column < 8u) {
       bus.set_key_matrix(static_cast<std::uint8_t>(row), static_cast<std::uint8_t>(column), true);
+    }
+  }
+
+  if (key_latch.active) {
+    key_latch.active = executed_steps < key_latch.release_step;
+    if (key_latch.active) {
+      bus.set_key_matrix(key_latch.row, key_latch.column, true);
+    }
+  }
+  if (key6_latch.active) {
+    key6_latch.active = executed_steps < key6_latch.release_step;
+    if (key6_latch.active) {
+      bus.set_key6_input_bit(key6_latch.bit, true);
     }
   }
 
@@ -1785,11 +1920,19 @@ bool try_skip_byte_copy_loop(c33::Cpu &cpu, c33::Bus &bus, ByteCopySkipResult &s
 
     auto source = state.r[7] & 0x0fffffffu;
     auto destination = state.r[6] & 0x0fffffffu;
+    const auto copy_end = static_cast<std::uint64_t>(destination) + bytes;
+    const auto stack_start = static_cast<std::uint64_t>(state.sp & 0x0fffffffu);
+    const auto stack_end = stack_start + 0x40u;
+    if (static_cast<std::uint64_t>(destination) < stack_end && copy_end > stack_start) {
+      return false;
+    }
     skip_result.pc = pc;
     skip_result.source = source;
     skip_result.destination = destination;
     skip_result.bytes = bytes;
     skip_result.instructions = 2u + static_cast<std::uint64_t>(bytes) * 4u;
+    skip_result.sp = state.sp;
+    skip_result.stack_overlap = static_cast<std::uint64_t>(destination) < stack_end && copy_end > stack_start;
 
     for (std::uint32_t i = 0; i < bytes; ++i) {
       const auto value = bus.read8(source);
@@ -1831,11 +1974,25 @@ bool try_skip_byte_copy_loop(c33::Cpu &cpu, c33::Bus &bus, ByteCopySkipResult &s
 
   auto source = state.r[7] & 0x0fffffffu;
   auto destination = state.r[6] & 0x0fffffffu;
+  const auto copy_end = static_cast<std::uint64_t>(destination) + bytes;
+  const auto stack_start = static_cast<std::uint64_t>(state.sp & 0x0fffffffu);
+  const auto stack_end = stack_start + 0x40u;
+  if (static_cast<std::uint64_t>(destination) < stack_end && copy_end > stack_start) {
+    return false;
+  }
   skip_result.pc = pc;
   skip_result.source = source;
   skip_result.destination = destination;
   skip_result.bytes = bytes;
   skip_result.instructions = static_cast<std::uint64_t>(bytes) * 4u;
+  skip_result.sp = state.sp;
+  skip_result.stack_overlap = static_cast<std::uint64_t>(destination) < stack_end && copy_end > stack_start;
+
+  if (pc == 0x021367beu && destination >= 0x00001400u && destination < 0x00004500u &&
+      bytes <= 0x4000u) {
+    skip_result.skipped = false;
+    return false;
+  }
 
   for (std::uint32_t i = 0; i < bytes; ++i) {
     const auto value = bus.read8(source);
@@ -2153,6 +2310,63 @@ bool try_skip_9288t_div1_loop(c33::Cpu &cpu, c33::Bus &bus, Div1LoopSkipResult &
   state.r[8] = 0;
   state.psr.set_nzvc_sub(1u, 1u, 0u);
   state.pc = (pc + 20u) & 0x0ffffffeu;
+  state.cycles += skip_result.instructions;
+  state.ext.clear();
+  state.delay.clear();
+  return true;
+}
+
+bool try_skip_9288t_odd_word_table_scan_loop(c33::Cpu &cpu, c33::Bus &bus,
+                                             RegisterIncrementSkipResult &skip_result) {
+  auto &state = cpu.state();
+  skip_result = {};
+  if (state.halted || state.faulted || state.ext.pending || state.delay.pending || state.repeat.active ||
+      has_pending_external_interrupt(state)) {
+    return false;
+  }
+
+  const auto pc = state.pc;
+  if (pc != 0x02179a3au || bus.fetch16(pc) != 0xc004u || bus.fetch16(pc + 2u) != 0x3015u ||
+      bus.fetch16(pc + 4u) != 0x2e54u || bus.fetch16(pc + 6u) != 0x7014u ||
+      bus.fetch16(pc + 8u) != 0x1b2eu || bus.fetch16(pc + 10u) != 0x2e64u ||
+      bus.fetch16(0x02179a9eu) != 0x6018u || bus.fetch16(0x02179aa4u) != 0x30f7u ||
+      bus.fetch16(0x02179aa6u) != 0x2a78u || bus.fetch16(0x02179aa8u) != 0x15c9u ||
+      bus.fetch16(0x02179aaau) != 0x6481u) {
+    return false;
+  }
+
+  const auto limit = state.r[7];
+  auto index = state.r[8];
+  auto address = state.r[1] & 0x0ffffffcu;
+  std::uint32_t last_value = state.r[5];
+  std::uint64_t iterations = 0;
+  while (index < limit && iterations < 0x100000u) {
+    const auto value = bus.read32(address);
+    if ((value & 1u) == 0) {
+      break;
+    }
+    last_value = value;
+    index += 1u;
+    address = (address - 8u) & 0x0ffffffcu;
+    ++iterations;
+  }
+  if (iterations == 0 || index != limit) {
+    return false;
+  }
+
+  skip_result.pc = pc;
+  skip_result.initial = state.r[8];
+  skip_result.limit = limit;
+  skip_result.iterations = iterations;
+  skip_result.instructions = iterations * 13u;
+
+  state.r[1] = address;
+  state.r[4] = state.r[6];
+  state.r[5] = last_value;
+  state.r[7] = limit;
+  state.r[8] = index;
+  state.psr.set_nzvc_sub(state.r[8], state.r[7], static_cast<std::uint64_t>(state.r[8]) - state.r[7]);
+  state.pc = 0x02179aacu;
   state.cycles += skip_result.instructions;
   state.ext.clear();
   state.delay.clear();
@@ -2499,6 +2713,11 @@ void log_byte_copy_skip(std::ostream &debug_output, std::uint64_t executed_steps
   format_hex32(debug_output, skip.final_destination);
   debug_output << " bytes=" << std::dec << skip.bytes << " next_pc=";
   format_hex32(debug_output, state.pc);
+  debug_output << " sp=";
+  format_hex32(debug_output, skip.sp);
+  if (skip.stack_overlap) {
+    debug_output << " stack_overlap=1";
+  }
   debug_output << "]\n";
   debug_output.flush();
 }
@@ -2560,6 +2779,151 @@ std::string read_c_string(c33::Bus &bus, std::uint32_t address, std::size_t limi
   return text;
 }
 
+std::uint8_t fold_ascii_upper(std::uint8_t value) {
+  if (value >= static_cast<std::uint8_t>('a') && value <= static_cast<std::uint8_t>('z')) {
+    return static_cast<std::uint8_t>(value - ('a' - 'A'));
+  }
+  return value;
+}
+
+std::uint32_t match_fat83_path_component(c33::Bus &bus, std::uint32_t dir_entry,
+                                         std::uint32_t dest_address) {
+  if (!readable_byte_address(bus, dir_entry) || !readable_byte_address(bus, dest_address)) {
+    return 0;
+  }
+  while (readable_byte_address(bus, dest_address)) {
+    const auto value = bus.read8(dest_address);
+    if (value != static_cast<std::uint8_t>('\\') && value != static_cast<std::uint8_t>('/')) {
+      break;
+    }
+    ++dest_address;
+  }
+  if (!readable_byte_address(bus, dest_address)) {
+    return 0;
+  }
+
+  std::string source_base;
+  for (std::uint32_t i = 0; i < 8u; ++i) {
+    const auto source = bus.read8(dir_entry + i);
+    if (source == static_cast<std::uint8_t>(' ')) {
+      break;
+    }
+    source_base.push_back(static_cast<char>(source));
+  }
+  std::string source_ext;
+  for (std::uint32_t i = 0; i < 3u; ++i) {
+    const auto source = bus.read8(dir_entry + 8u + i);
+    if (source == static_cast<std::uint8_t>(' ')) {
+      break;
+    }
+    source_ext.push_back(static_cast<char>(source));
+  }
+  const auto tilde = source_base.find('~');
+  if (tilde != std::string::npos && tilde != 0u) {
+    std::string dest_base;
+    auto path = dest_address;
+    while (readable_byte_address(bus, path)) {
+      const auto dest = bus.read8(path);
+      if (dest == 0 || dest == static_cast<std::uint8_t>('.') ||
+          dest == static_cast<std::uint8_t>('\\') || dest == static_cast<std::uint8_t>('/')) {
+        break;
+      }
+      dest_base.push_back(static_cast<char>(dest));
+      ++path;
+    }
+    bool prefix_match = dest_base.size() >= tilde;
+    for (std::size_t i = 0; prefix_match && i < tilde; ++i) {
+      if (fold_ascii_upper(static_cast<std::uint8_t>(source_base[i])) !=
+          fold_ascii_upper(static_cast<std::uint8_t>(dest_base[i]))) {
+        prefix_match = false;
+      }
+    }
+    bool ext_match = source_ext.empty();
+    if (!source_ext.empty() && readable_byte_address(bus, path) && bus.read8(path) == static_cast<std::uint8_t>('.')) {
+      ++path;
+      ext_match = true;
+      for (std::size_t i = 0; i < source_ext.size(); ++i) {
+        if (!readable_byte_address(bus, path)) {
+          ext_match = false;
+          break;
+        }
+        const auto dest = bus.read8(path);
+        if (dest == 0 || dest == static_cast<std::uint8_t>('\\') || dest == static_cast<std::uint8_t>('/')) {
+          ext_match = false;
+          break;
+        }
+        if (fold_ascii_upper(static_cast<std::uint8_t>(source_ext[i])) != fold_ascii_upper(dest)) {
+          ext_match = false;
+          break;
+        }
+        ++path;
+      }
+    }
+    if (prefix_match && ext_match && readable_byte_address(bus, path)) {
+      const auto end = bus.read8(path);
+      if (end == static_cast<std::uint8_t>('\\') || end == static_cast<std::uint8_t>('/')) {
+        return path + 1u;
+      }
+      if (end == 0) {
+        return path;
+      }
+    }
+  }
+
+  auto path = dest_address;
+  for (std::uint32_t i = 0; i < 8u; ++i) {
+    const auto source = bus.read8(dir_entry + i);
+    if (source == static_cast<std::uint8_t>(' ')) {
+      break;
+    }
+    if (!readable_byte_address(bus, path)) {
+      return 0;
+    }
+    const auto dest = bus.read8(path);
+    if (dest == 0 || dest == static_cast<std::uint8_t>('.') ||
+        dest == static_cast<std::uint8_t>('\\') || dest == static_cast<std::uint8_t>('/')) {
+      return 0;
+    }
+    if (fold_ascii_upper(source) != fold_ascii_upper(dest)) {
+      return 0;
+    }
+    ++path;
+  }
+
+  if (!readable_byte_address(bus, path)) {
+    return 0;
+  }
+  if (bus.read8(path) == static_cast<std::uint8_t>('.')) {
+    ++path;
+  }
+  for (std::uint32_t i = 0; i < 3u; ++i) {
+    const auto source = bus.read8(dir_entry + 8u + i);
+    if (source == static_cast<std::uint8_t>(' ')) {
+      break;
+    }
+    if (!readable_byte_address(bus, path)) {
+      return 0;
+    }
+    const auto dest = bus.read8(path);
+    if (dest == 0 || dest == static_cast<std::uint8_t>('\\') || dest == static_cast<std::uint8_t>('/')) {
+      return 0;
+    }
+    if (fold_ascii_upper(source) != fold_ascii_upper(dest)) {
+      return 0;
+    }
+    ++path;
+  }
+
+  if (!readable_byte_address(bus, path)) {
+    return 0;
+  }
+  const auto end = bus.read8(path);
+  if (end == static_cast<std::uint8_t>('\\') || end == static_cast<std::uint8_t>('/')) {
+    return path + 1u;
+  }
+  return end == 0 ? path : 0u;
+}
+
 std::string escape_debug_text(const std::string &text) {
   std::ostringstream out;
   for (const unsigned char ch : text) {
@@ -2586,6 +2950,111 @@ std::string escape_debug_text(const std::string &text) {
     }
   }
   return out.str();
+}
+
+bool string_starts_with_drive_path(const std::string &text) {
+  return text.size() >= 3 && (text[0] == 'A' || text[0] == 'a') && text[1] == ':' &&
+         (text[2] == '\\' || text[2] == '/');
+}
+
+bool string_looks_like_file_mode(const std::string &text) {
+  return text == "r" || text == "rb" || text == "rb+" || text == "r+b" || text == "w" || text == "wb" ||
+         text == "wb+" || text == "w+b" || text == "a" || text == "ab" || text == "ab+" || text == "a+b";
+}
+
+bool string_contains_gbk_bytes(const std::string &text, const char *bytes, std::size_t size) {
+  return text.find(std::string(bytes, size)) != std::string::npos;
+}
+
+bool string_looks_like_9288t_program_path(const std::string &text) {
+  return text.find(".exe") != std::string::npos || text.find(".EXE") != std::string::npos ||
+         string_contains_gbk_bytes(text, "\xb3\xcc\xd0\xf2", 4) ||
+         string_contains_gbk_bytes(text, "\xca\xb1\xbc\xe4", 4);
+}
+
+bool string_looks_like_9288t_program_file_path(const std::string &text) {
+  return text.find(".exe") != std::string::npos || text.find(".EXE") != std::string::npos;
+}
+
+bool string_looks_like_9288t_data_path(const std::string &text) {
+  return text.find(".bin") != std::string::npos || text.find(".BIN") != std::string::npos ||
+         string_contains_gbk_bytes(text, "\xca\xfd\xbe\xdd", 4) ||
+         string_contains_gbk_bytes(text, "\xc0\xca\xce\xc4", 4) ||
+         string_contains_gbk_bytes(text, "\xb4\xca\xb5\xe4", 4) ||
+         string_contains_gbk_bytes(text, "\xcb\xf7\xd2\xfd", 4);
+}
+
+bool log_9288t_path_register_probe(std::ostream &out, c33::Bus &bus, const c33::CpuState &state,
+                                   std::uint64_t executed_steps, std::map<std::string, bool> &seen) {
+  std::vector<std::pair<unsigned, std::string>> path_regs;
+  std::vector<std::pair<unsigned, std::string>> mode_regs;
+  for (unsigned reg = 0; reg < state.r.size(); ++reg) {
+    const auto address = state.r[reg];
+    if (!readable_byte_address(bus, address)) {
+      continue;
+    }
+    const auto first = bus.read8(address);
+    if (first == 'A' || first == 'a') {
+      const auto text = read_c_string(bus, address, 160);
+      if (string_starts_with_drive_path(text)) {
+        path_regs.push_back({reg, text});
+      }
+    } else if (first == 'r' || first == 'w' || first == 'a') {
+      const auto text = read_c_string(bus, address, 8);
+      if (string_looks_like_file_mode(text)) {
+        mode_regs.push_back({reg, text});
+      }
+    }
+  }
+  if (path_regs.empty()) {
+    return false;
+  }
+
+  bool logged = false;
+  for (const auto &[reg, path] : path_regs) {
+    std::ostringstream key;
+    key << path;
+    if (seen[key.str()]) {
+      continue;
+    }
+    seen[key.str()] = true;
+    out << "[9288t-path-probe step=" << std::dec << executed_steps << " cycles=" << state.cycles << " pc=";
+    format_hex32(out, state.pc);
+    out << " sp=";
+    format_hex32(out, state.sp);
+    out << " r" << reg << "=";
+    format_hex32(out, state.r[reg]);
+    out << " path=\"" << escape_debug_text(path) << "\"";
+    for (const auto &[mode_reg, mode] : mode_regs) {
+      out << " mode_r" << mode_reg << "=\"";
+      out << escape_debug_text(mode) << "\"";
+    }
+    out << " regs=[";
+    for (unsigned i = 0; i < state.r.size(); ++i) {
+      if (i != 0) {
+        out << ",";
+      }
+      format_hex32(out, state.r[i]);
+    }
+    out << "] callers=";
+    int caller_count = 0;
+    for (std::uint32_t address = state.sp & 0x0ffffffcu; address < (state.sp + 0x200u); address += 4u) {
+      const auto value = bus.read32(address) & 0x0ffffffeu;
+      if (value >= 0x02000000u && value < 0x02280000u) {
+        if (caller_count > 0) {
+          out << ",";
+        }
+        format_hex32(out, value);
+        ++caller_count;
+        if (caller_count >= 12) {
+          break;
+        }
+      }
+    }
+    out << "]\n";
+    logged = true;
+  }
+  return logged;
 }
 
 void format_hex32(std::ostream &out, std::uint32_t value) {
@@ -2743,6 +3212,7 @@ bool request_peripheral_interrupts(c33::Cpu &cpu, c33::Bus &bus) {
 void dump_state_json(const c33::CpuState &state, c33::Bus &bus, const std::vector<MemoryDumpRequest> &memory_dumps,
                      const CoverageStats *coverage, const std::vector<TraceTailEntry> *trace_tail,
                      std::size_t trace_tail_next) {
+  ScopedBusIoDiagnostics scoped_io_diag(bus, false);
   std::cout << std::hex << std::setfill('0');
   std::cout << "{\n";
   std::cout << "  \"pc\": ";
@@ -2901,6 +3371,82 @@ bool read_entire_file(const std::string &path, std::vector<std::uint8_t> &bytes,
   }
 
   std::fclose(file);
+  return true;
+}
+
+bool even_parity16(std::uint16_t value) {
+  return (std::popcount(value) & 1) == 0;
+}
+
+bool read_samsung_ftl_logical_sector(const std::vector<std::uint8_t> &raw, std::uint32_t logical_sector,
+                                     std::vector<std::uint8_t> &out) {
+  static constexpr std::uint32_t kPageData = 2048u;
+  static constexpr std::uint32_t kPageSpare = 64u;
+  static constexpr std::uint32_t kPageSize = kPageData + kPageSpare;
+  static constexpr std::uint32_t kSectorsPerPage = 4u;
+  static constexpr std::uint32_t kSectorSize = 512u;
+  static constexpr std::uint32_t kSectorsPerFtlBlock = 256u;
+  static constexpr std::uint32_t kRowsPerFtlBlock = kSectorsPerFtlBlock / kSectorsPerPage;
+  if (raw.size() < kPageSize * kRowsPerFtlBlock) {
+    return false;
+  }
+
+  const auto total_blocks = static_cast<std::uint32_t>(raw.size() / (kPageSize * kRowsPerFtlBlock));
+  std::vector<std::uint16_t> block_map(total_blocks, 0);
+  for (std::uint32_t physical_block = 1; physical_block < total_blocks; ++physical_block) {
+    const auto spare_offset =
+        static_cast<std::uint64_t>(physical_block) * kRowsPerFtlBlock * kPageSize + kPageData;
+    if (spare_offset + 8u > raw.size()) {
+      break;
+    }
+    const auto status =
+        static_cast<std::uint16_t>(raw[static_cast<std::size_t>(spare_offset + 6u)] |
+                                   (static_cast<std::uint16_t>(raw[static_cast<std::size_t>(spare_offset + 7u)])
+                                    << 8u));
+    if (status == 0xffffu || !even_parity16(status)) {
+      continue;
+    }
+    const auto logical_block = static_cast<std::uint32_t>(status >> 1u);
+    if (logical_block >= block_map.size()) {
+      continue;
+    }
+    bool current_valid = true;
+    if (block_map[logical_block] != 0) {
+      for (std::uint32_t sector = 0; sector < kSectorsPerFtlBlock; ++sector) {
+        const auto row = physical_block * kRowsPerFtlBlock + sector / kSectorsPerPage;
+        const auto spare_column = (sector % kSectorsPerPage) * (kPageSpare / kSectorsPerPage);
+        const auto flag_offset =
+            static_cast<std::uint64_t>(row) * kPageSize + kPageData + spare_column + 1u;
+        if (flag_offset >= raw.size()) {
+          current_valid = false;
+          break;
+        }
+        const auto flag = raw[static_cast<std::size_t>(flag_offset)];
+        if (flag != 0xffu && flag != 0x00u) {
+          current_valid = false;
+          break;
+        }
+      }
+    }
+    if (current_valid) {
+      block_map[logical_block] = static_cast<std::uint16_t>(physical_block);
+    }
+  }
+
+  const auto logical_block = logical_sector / kSectorsPerFtlBlock;
+  const auto sector_in_block = logical_sector % kSectorsPerFtlBlock;
+  if (logical_block >= block_map.size() || block_map[logical_block] == 0) {
+    return false;
+  }
+  const auto physical_sector =
+      static_cast<std::uint64_t>(block_map[logical_block]) * kSectorsPerFtlBlock + sector_in_block;
+  const auto physical_offset =
+      (physical_sector / kSectorsPerPage) * kPageSize + (physical_sector % kSectorsPerPage) * kSectorSize;
+  if (physical_offset + kSectorSize > raw.size()) {
+    return false;
+  }
+  out.assign(raw.begin() + static_cast<std::ptrdiff_t>(physical_offset),
+             raw.begin() + static_cast<std::ptrdiff_t>(physical_offset + kSectorSize));
   return true;
 }
 
@@ -3069,6 +3615,7 @@ void force_configured_lcdc(c33::Bus &bus, const Options &options) {
 
 bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64_t executed_steps,
                           const LiveStatusRequest &request, std::string &error) {
+  ScopedBusIoDiagnostics scoped_io_diag(bus, false);
   static constexpr std::uint32_t kLcdcHorizontalPanelSize = 0x00380042u;
   static constexpr std::uint32_t kLcdcVerticalPanelSize = 0x0038004cu;
   static constexpr std::uint32_t kLcdcMode0 = 0x00380200u;
@@ -3086,6 +3633,8 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
   const auto int_flags3 = bus.read16(0x00040286u);
   const auto int_flags4 = bus.read16(0x00040288u);
   const auto int_flags5 = bus.read16(0x000402a8u);
+  const auto int_en0 = bus.read16(0x00040270u);
+  const auto int_en1 = bus.read16(0x00040272u);
   const auto int_en3 = bus.read16(0x00040276u);
   const auto int_en5 = bus.read16(0x000402a6u);
   const auto int_prio_lcdc0 = bus.read8(0x000402a2u);
@@ -3093,7 +3642,15 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
   const auto idma_req5 = bus.read16(0x000402acu);
   const auto idma_en5 = bus.read16(0x000402aeu);
   const auto int_prio70 = bus.read8(0x0004026du);
+  const auto port_input_select_low = bus.read8(0x000402c6u);
   const auto port_input_select_high = bus.read8(0x000402c7u);
+  const auto key_input_select = bus.read8(0x000402cau);
+  const auto key_input_compare0 = bus.read8(0x000402ccu);
+  const auto key_input_compare1 = bus.read8(0x000402cdu);
+  const auto key_input_mask0 = bus.read8(0x000402ceu);
+  const auto key_input_mask1 = bus.read8(0x000402cfu);
+  const auto key5_data = bus.read8(0x000402c1u);
+  const auto key6_data = bus.read8(0x000402c4u);
   const auto port_input_polarity = bus.read8(0x000402c8u);
   const auto port_input_edge = bus.read8(0x000402c9u);
   const auto port0_data = bus.read8(0x000402d1u);
@@ -3193,6 +3750,10 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
   const auto sys_wait_174c = bus.read32(0x0240174cu);
   const auto sys_wait_1750 = bus.read32(0x02401750u);
   const auto gui_gate_ca70 = bus.read32(0x0228ca70u);
+  const auto key_state_ca4c = bus.read32(0x0228ca4cu);
+  const auto key_state_ca50 = bus.read32(0x0228ca50u);
+  const auto key_state_ca70 = bus.read32(0x0228ca70u);
+  const auto key_state_ca90 = bus.read8(0x0228ca90u);
   const auto resource_base = bus.read32(0x0229e024u);
   const auto resource_limit = bus.read32(0x0229e028u);
   const auto resource_016 = bus.read16(0x0229e016u);
@@ -3379,6 +3940,15 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             "    curTskStatus: \"%s\",\n"
                             "    curTskWait: \"%s\"\n"
                             "  },\n"
+                            "  keyState: {\n"
+                            "    scan: \"%s\",\n"
+                            "    sample: \"%s\",\n"
+                            "    rows: [\"%s\", \"%s\", \"%s\", \"%s\", \"%s\", \"%s\", \"%s\", \"%s\"],\n"
+                            "    stateCa4c: \"%s\",\n"
+                            "    stateCa50: \"%s\",\n"
+                            "    stateCa70: \"%s\",\n"
+                            "    stateCa90: \"%s\"\n"
+                            "  },\n"
                             "  gui: {\n"
                             "    schedCurrent: \"%s\",\n"
                             "    schedRunning: \"%s\",\n"
@@ -3485,6 +4055,8 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             "    flags3: \"%s\",\n"
                             "    flags4: \"%s\",\n"
                             "    flags5: \"%s\",\n"
+                            "    enable0: \"%s\",\n"
+                            "    enable1: \"%s\",\n"
                             "    enable3: \"%s\",\n"
                             "    enable5: \"%s\",\n"
                             "    prioLcdc0: \"%s\",\n"
@@ -3493,6 +4065,14 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             "    idmaEnable5: \"%s\",\n"
                             "    prio70: \"%s\",\n"
                             "    ttbr: \"%s\",\n"
+                            "    keyInputSelect: \"%s\",\n"
+                            "    keyInputCompare0: \"%s\",\n"
+                            "    keyInputCompare1: \"%s\",\n"
+                            "    keyInputMask0: \"%s\",\n"
+                            "    keyInputMask1: \"%s\",\n"
+                            "    key5Data: \"%s\",\n"
+                            "    key6Data: \"%s\",\n"
+                            "    portInputSelectLow: \"%s\",\n"
                             "    portInputSelectHigh: \"%s\",\n"
                             "    portInputPolarity: \"%s\",\n"
                             "    portInputEdge: \"%s\",\n"
@@ -3542,6 +4122,14 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             hex_string(rtos_sys_stat, 2).c_str(), rtos_delay, hex_string(rtos_sys_sp, 8).c_str(),
                             hex_string(rtos_cur_tsk_sp, 8).c_str(), hex_string(rtos_cur_tsk_status, 2).c_str(),
                             hex_string(rtos_cur_tsk_wait, 4).c_str(),
+                            hex_string(bus.key_scan_output(), 2).c_str(),
+                            hex_string(bus.key_matrix_sample(), 2).c_str(),
+                            hex_string(bus.key_matrix_row(0), 2).c_str(), hex_string(bus.key_matrix_row(1), 2).c_str(),
+                            hex_string(bus.key_matrix_row(2), 2).c_str(), hex_string(bus.key_matrix_row(3), 2).c_str(),
+                            hex_string(bus.key_matrix_row(4), 2).c_str(), hex_string(bus.key_matrix_row(5), 2).c_str(),
+                            hex_string(bus.key_matrix_row(6), 2).c_str(), hex_string(bus.key_matrix_row(7), 2).c_str(),
+                            hex_string(key_state_ca4c, 8).c_str(), hex_string(key_state_ca50, 8).c_str(),
+                            hex_string(key_state_ca70, 8).c_str(), hex_string(key_state_ca90, 2).c_str(),
                             hex_string(gui_sched_current, 8).c_str(), hex_string(gui_sched_running, 8).c_str(),
                             gui_sched_nest, hex_string(gui_sched_flags, 2).c_str(),
                             hex_string(gui_sched_tick_hi, 4).c_str(), hex_string(gui_sched_tick_lo, 8).c_str(),
@@ -3614,11 +4202,17 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             hex_string(int_flags0, 4).c_str(),
                             hex_string(int_flags1, 4).c_str(), hex_string(int_flags2, 4).c_str(),
                             hex_string(int_flags3, 4).c_str(), hex_string(int_flags4, 4).c_str(),
-                            hex_string(int_flags5, 4).c_str(), hex_string(int_en3, 4).c_str(),
+                            hex_string(int_flags5, 4).c_str(), hex_string(int_en0, 4).c_str(),
+                            hex_string(int_en1, 4).c_str(), hex_string(int_en3, 4).c_str(),
                             hex_string(int_en5, 4).c_str(), hex_string(int_prio_lcdc0, 2).c_str(),
                             hex_string(int_prio_lcdc1, 2).c_str(), hex_string(idma_req5, 4).c_str(),
                             hex_string(idma_en5, 4).c_str(),
                             hex_string(int_prio70, 2).c_str(), hex_string(state.ttbr, 8).c_str(),
+                            hex_string(key_input_select, 2).c_str(), hex_string(key_input_compare0, 2).c_str(),
+                            hex_string(key_input_compare1, 2).c_str(), hex_string(key_input_mask0, 2).c_str(),
+                            hex_string(key_input_mask1, 2).c_str(), hex_string(key5_data, 2).c_str(),
+                            hex_string(key6_data, 2).c_str(),
+                            hex_string(port_input_select_low, 2).c_str(),
                             hex_string(port_input_select_high, 2).c_str(), hex_string(port_input_polarity, 2).c_str(),
                             hex_string(port_input_edge, 2).c_str(), hex_string(port0_data, 2).c_str(),
                             hex_string(port0_control, 2).c_str(), hex_string(pen_port_data, 2).c_str(),
@@ -3644,7 +4238,7 @@ bool write_vram_image(c33::Bus &bus, const VramImageDumpRequest &dump, std::stri
   std::uint32_t source_offset = dump.offset;
   std::uint32_t width = dump.width;
   std::uint32_t height = dump.height;
-  std::uint32_t source_width = dump.width;
+  std::uint32_t source_width = dump.source_width != 0 ? dump.source_width : dump.width;
   std::uint32_t bpp = dump.bpp;
   std::string source_name = "internal VRAM";
   bool lcdc_lutpass = true;
@@ -3902,6 +4496,7 @@ bool write_vram_image(c33::Bus &bus, const VramImageDumpRequest &dump, std::stri
 }
 
 bool write_binary_memory_dump(c33::Bus &bus, const BinaryMemoryDumpRequest &dump, std::string &error) {
+  ScopedBusIoDiagnostics scoped_io_diag(bus, false);
   std::ofstream out(dump.path, std::ios::binary);
   if (!out) {
     error = "failed to open binary memory dump output: " + dump.path;
@@ -4235,16 +4830,21 @@ int main(int argc, char **argv) {
     bus.set_rom(std::move(rom));
   }
 
+  std::vector<std::uint8_t> patch_9288t_fat_root_sector;
   if (!options.nand_dump_path.empty()) {
     std::vector<std::uint8_t> nand;
     if (!read_entire_file(options.nand_dump_path, nand, error)) {
       std::cerr << error << "\n";
       return 1;
     }
+    if (options.emulate_loader_poweridle) {
+      (void)read_samsung_ftl_logical_sector(nand, 0x300u, patch_9288t_fat_root_sector);
+    }
     bus.set_nand_dump(std::move(nand));
     bus.set_nand_dump_base_offset(options.nand_dump_base_offset);
     bus.set_nand_dump_base_start(options.nand_dump_base_start);
     bus.set_nand_dump_base_end(options.nand_dump_base_end);
+    bus.set_nand_writable(!options.nand_read_only);
   }
 
   for (const auto &load : options.ram_loads) {
@@ -4347,10 +4947,37 @@ int main(int argc, char **argv) {
   bool inject_9288t_gdi_hdc_wait_logged = false;
   bool skip_9288t_poweridle_create_logged = false;
   bool skip_9288t_poweridle_init_logged = false;
+  bool skip_9288t_poweridle_task_logged = false;
+  bool skip_9288t_invalid_string_scan_logged = false;
   bool skip_9288t_loader_idle_logged = false;
   bool skip_9288t_nand_ecc_logged = false;
-  bool skip_9288t_resource_parse_error_logged = false;
+  bool skip_9288t_lcd_ready_delay_logged = false;
+  std::uint32_t skip_9288t_resource_parse_error_log_count = 0;
+  std::uint32_t log_9288t_f_search_entry_count = 0;
+  std::uint32_t log_9288t_f_search_return_count = 0;
+  std::uint32_t log_9288t_program_f_search_count = 0;
+  std::uint32_t log_9288t_fopen_branch_count = 0;
+  std::uint32_t log_9288t_data_fopen_count = 0;
+  std::string last_9288t_fopen_path;
+  std::string last_9288t_fopen_mode;
+  std::string last_9288t_data_fopen_path;
+  std::string last_9288t_data_fopen_mode;
+  std::string last_9288t_program_f_search_path;
+  std::uint32_t last_9288t_program_f_search_sp = 0;
+  std::uint32_t log_9288t_desktop_app_check_count = 0;
+  std::uint32_t log_9288t_desktop_open_entry_count = 0;
+  std::uint32_t log_9288t_desktop_open_result_count = 0;
+  std::uint32_t patch_9288t_data_write_open_count = 0;
+  std::uint32_t patch_9288t_data_read_open_count = 0;
+  std::uint32_t log_9288t_icmpchar_patch_count = 0;
+  std::uint32_t log_9288t_name_check_count = 0;
+  std::uint32_t log_9288t_program_name_check_count = 0;
+  std::uint32_t log_9288t_name_check_patch_count = 0;
+  std::uint32_t patch_9288t_root_cache_count = 0;
+  std::string last_9288t_name_check_path;
+  std::uint32_t last_9288t_name_check_source = 0;
   bool skip_9288t_os_sleep_logged = false;
+  bool emulate_9288t_system_reboot_logged = false;
   bool lowram_helper_pending = false;
   std::uint32_t lowram_helper_return_pc = 0;
   std::uint32_t lowram_helper_return_sp = 0;
@@ -4366,6 +4993,8 @@ int main(int argc, char **argv) {
   std::uint64_t logged_nand_direct_read_serial = 0;
   std::uint32_t logged_nand_direct_read_count = 0;
   std::uint32_t logged_resource_nand_direct_read_count = 0;
+  std::map<std::string, bool> logged_9288t_path_probes;
+  std::uint32_t logged_9288t_path_probe_count = 0;
   const auto return_from_low_poweridle = [&](std::uint64_t cycle_cost) {
     auto &state = cpu.state();
     const auto scan_start = state.sp >= 0x100u ? (state.sp - 0x100u) & ~3u : 0u;
@@ -4441,9 +5070,10 @@ int main(int argc, char **argv) {
     return true;
   };
   while (executed_steps < options.steps && !cpu.state().faulted) {
-    if (options.emulate_loader_poweridle && debug_output != nullptr &&
-        bus.hsdma_run_count() != logged_hsdma_run_count && bus.last_hsdma_source() == 0x04000000u &&
-        logged_nand_hsdma_count < 16u) {
+    const bool hsdma_nand_block62 =
+        bus.nand_current_row() >= 0x00000f80u && bus.nand_current_row() < 0x00000fc0u;
+    if (debug_output != nullptr && bus.hsdma_run_count() != logged_hsdma_run_count &&
+        bus.last_hsdma_source() == 0x04000000u && (logged_nand_hsdma_count < 256u || hsdma_nand_block62)) {
       const auto &bytes = bus.last_hsdma_nand_bytes();
       *debug_output << "[9288t-nand-hsdma step=" << std::dec << executed_steps
                     << " count=" << bus.hsdma_run_count() << " pc=";
@@ -4468,17 +5098,32 @@ int main(int argc, char **argv) {
         *debug_output << std::hex << std::setw(2) << std::setfill('0')
                       << static_cast<unsigned>(bytes[i]) << std::setfill(' ');
       }
+      if (hsdma_nand_block62) {
+        const auto &state = cpu.state();
+        *debug_output << " regs=[";
+        for (unsigned i = 0; i < state.r.size(); ++i) {
+          if (i != 0) {
+            *debug_output << ",";
+          }
+          format_hex32(*debug_output, state.r[i]);
+        }
+        *debug_output << "] sp=";
+        format_hex32(*debug_output, state.sp);
+        for (std::uint32_t offset = 0; offset < 0x40u; offset += 4u) {
+          *debug_output << " stack" << std::dec << (offset / 4u) << "=";
+          format_hex32(*debug_output, bus.read32(state.sp + offset));
+        }
+      }
       *debug_output << "]\n";
       debug_output->flush();
       logged_hsdma_run_count = bus.hsdma_run_count();
-      ++logged_nand_hsdma_count;
+      if (!hsdma_nand_block62 || logged_nand_hsdma_count < 512u) {
+        ++logged_nand_hsdma_count;
+      }
     }
     const bool should_log_nand_direct_read =
-        options.emulate_loader_poweridle && debug_output != nullptr &&
-        bus.nand_direct_read_serial() != logged_nand_direct_read_serial &&
-        bus.nand_direct_read_preview_count() != 0 &&
-        (logged_nand_direct_read_count < 32u ||
-         (resource_init_call_injected && logged_resource_nand_direct_read_count < 24u));
+        debug_output != nullptr && bus.nand_direct_read_serial() != logged_nand_direct_read_serial &&
+        bus.nand_direct_read_preview_count() != 0 && logged_nand_direct_read_count < 256u;
     if (should_log_nand_direct_read) {
       const auto &bytes = bus.nand_direct_read_bytes();
       *debug_output << "[9288t-nand-direct-read step=" << std::dec << executed_steps
@@ -4505,15 +5150,16 @@ int main(int argc, char **argv) {
       *debug_output << "]\n";
       debug_output->flush();
       logged_nand_direct_read_serial = bus.nand_direct_read_serial();
-      if (resource_init_call_injected && logged_nand_direct_read_count >= 32u) {
-        ++logged_resource_nand_direct_read_count;
-      } else {
-        ++logged_nand_direct_read_count;
-      }
+      ++logged_nand_direct_read_count;
     }
     if (!options.live_input.path.empty() && executed_steps >= live_input_next_step) {
       apply_live_input_file(bus, options.live_input, executed_steps);
       live_input_next_step = executed_steps + options.live_input.interval;
+    }
+    if (options.emulate_loader_poweridle && debug_output != nullptr && logged_9288t_path_probe_count < 96u &&
+        log_9288t_path_register_probe(*debug_output, bus, cpu.state(), executed_steps, logged_9288t_path_probes)) {
+      ++logged_9288t_path_probe_count;
+      debug_output->flush();
     }
     if (try_enter_9288t_gdi_demo()) {
       continue;
@@ -4640,6 +5286,47 @@ int main(int argc, char **argv) {
 
     const auto pc = cpu.state().pc;
     bus.set_current_pc(pc);
+    if (options.emulate_loader_poweridle && pc == 0x021367e2u && options.has_entry) {
+      auto &state = cpu.state();
+      const auto stacked_return = bus.read32(state.sp) & 0x0ffffffeu;
+      const bool reboot_return_into_lowram_image =
+          state.sp < 0x00010000u && stacked_return >= 0x021a8000u && stacked_return < 0x021aa000u;
+      if (reboot_return_into_lowram_image || !is_sdram_executable_return(bus, stacked_return)) {
+        const auto old_cycles = state.cycles;
+        state.clear();
+        state.pc = options.entry & 0x0ffffffeu;
+        state.ttbr = bus.ttbr();
+        state.cycles = old_cycles + 48000u;
+        state.halt_mode = c33::HaltMode::None;
+        state.halted = false;
+        lowram_helper_pending = false;
+        lowram_helper_enter_logged = false;
+        lowram_helper_complete_logged = false;
+        skip_9288t_poweridle_create_logged = false;
+        skip_9288t_poweridle_init_logged = false;
+        skip_9288t_loader_idle_logged = false;
+        skip_9288t_nand_ecc_logged = false;
+        skip_9288t_lcd_ready_delay_logged = false;
+        skip_9288t_resource_parse_error_log_count = 0;
+        skip_9288t_os_sleep_logged = false;
+        force_9288t_dictview_paint_injected = false;
+        resource_init_call_injected = false;
+        resource_init_boot_sector_logged = false;
+        resource_init_exit_logged = false;
+        force_configured_lcdc(bus, options);
+        if (debug_output != nullptr && !emulate_9288t_system_reboot_logged) {
+          *debug_output << "[9288t-system-reboot-emulated step=" << std::dec << executed_steps
+                        << " cycles=" << old_cycles << " stacked_return=";
+          format_hex32(*debug_output, stacked_return);
+          *debug_output << " entry=";
+          format_hex32(*debug_output, state.pc);
+          *debug_output << "]\n";
+          debug_output->flush();
+          emulate_9288t_system_reboot_logged = true;
+        }
+        continue;
+      }
+    }
     if (options.emulate_loader_poweridle && lowram_helper_complete_logged && pc == 0x020feba6u &&
         debug_output != nullptr && log_9288t_msg_paint_compare_count < 32u) {
       const auto &state = cpu.state();
@@ -4747,20 +5434,591 @@ int main(int argc, char **argv) {
       }
     }
     if (options.emulate_loader_poweridle && (pc == 0x0215405cu || pc == 0x02154498u)) {
-      auto &state = cpu.state();
-      state.r[4] = 0u;
-      state.pc = pc == 0x0215405cu ? 0x0215406cu : 0x021544a8u;
-      state.ext.clear();
-      state.delay.clear();
-      state.halt_mode = c33::HaltMode::None;
-      state.halted = false;
-      state.cycles += 8u;
-      if (debug_output != nullptr && !skip_9288t_resource_parse_error_logged) {
-        log_9288t_fat_open_failure(*debug_output, bus, state, executed_steps, pc);
+      if (debug_output != nullptr && skip_9288t_resource_parse_error_log_count < 4u) {
+        log_9288t_fat_open_failure(*debug_output, bus, cpu.state(), executed_steps, pc);
         debug_output->flush();
-        skip_9288t_resource_parse_error_logged = true;
+        ++skip_9288t_resource_parse_error_log_count;
       }
-      continue;
+    }
+    if (pc == 0x0214cf62u && debug_output != nullptr &&
+        log_9288t_f_search_entry_count < 4u) {
+      const auto &state = cpu.state();
+      last_9288t_fopen_mode = read_c_string(bus, state.r[0], 32);
+      last_9288t_fopen_path = read_c_string(bus, state.r[1], 256);
+      *debug_output << "[9288t-fopen-entry step=" << std::dec << executed_steps
+                    << " cycles=" << state.cycles << " pc=";
+      format_hex32(*debug_output, pc);
+      *debug_output << " mode=\"" << last_9288t_fopen_mode << "\" path=\"" << last_9288t_fopen_path << "\"";
+      *debug_output << " regs=[";
+      for (unsigned i = 0; i < state.r.size(); ++i) {
+        if (i != 0) {
+          *debug_output << ",";
+        }
+        format_hex32(*debug_output, state.r[i]);
+      }
+      *debug_output << "]";
+      log_memory_ascii_probe(*debug_output, bus, "r0", state.r[0], 96);
+      log_memory_ascii_probe(*debug_output, bus, "r1", state.r[1], 96);
+      log_memory_ascii_probe(*debug_output, bus, "r6", state.r[6], 96);
+      log_memory_ascii_probe(*debug_output, bus, "r7", state.r[7], 96);
+      *debug_output << "]\n";
+      debug_output->flush();
+      ++log_9288t_f_search_entry_count;
+    }
+    if (pc == 0x0214cf62u && debug_output != nullptr &&
+        log_9288t_data_fopen_count < 4u) {
+      const auto &state = cpu.state();
+      const auto mode = read_c_string(bus, state.r[0], 32);
+      const auto path = read_c_string(bus, state.r[1], 256);
+      if (string_looks_like_9288t_data_path(path)) {
+        last_9288t_data_fopen_mode = mode;
+        last_9288t_data_fopen_path = path;
+        *debug_output << "[9288t-data-fopen-entry step=" << std::dec << executed_steps
+                      << " cycles=" << state.cycles << " pc=";
+        format_hex32(*debug_output, pc);
+        *debug_output << " mode=\"" << escape_debug_text(mode) << "\" path=\""
+                      << escape_debug_text(path) << "\"";
+        *debug_output << " path_r1=";
+        format_hex32(*debug_output, state.r[1]);
+        *debug_output << "]\n";
+        debug_output->flush();
+        ++log_9288t_data_fopen_count;
+      }
+    }
+    if (pc == 0x0214e3c2u && debug_output != nullptr &&
+        log_9288t_program_f_search_count < 8u) {
+      const auto &state = cpu.state();
+      std::string path;
+      std::uint32_t path_address = 0;
+      for (unsigned reg = 0; reg < state.r.size(); ++reg) {
+        if (!readable_byte_address(bus, state.r[reg])) {
+          continue;
+        }
+        const auto candidate = read_c_string(bus, state.r[reg], 160);
+        if (string_looks_like_9288t_program_path(candidate)) {
+          path = candidate;
+          path_address = state.r[reg];
+          break;
+        }
+      }
+      if (path.empty()) {
+        for (std::uint32_t offset = 0; offset < 0x60u; offset += 4u) {
+          const auto candidate_address = bus.read32(state.sp + offset);
+          if (!readable_byte_address(bus, candidate_address)) {
+            continue;
+          }
+          const auto candidate = read_c_string(bus, candidate_address, 160);
+          if (string_looks_like_9288t_program_path(candidate)) {
+            path = candidate;
+            path_address = candidate_address;
+            break;
+          }
+        }
+      }
+      if (!path.empty()) {
+        last_9288t_program_f_search_path = path;
+        last_9288t_program_f_search_sp = state.sp;
+        *debug_output << "[9288t-f-search-program-entry step=" << std::dec << executed_steps
+                      << " cycles=" << state.cycles << " pc=";
+        format_hex32(*debug_output, pc);
+        *debug_output << " sp=";
+        format_hex32(*debug_output, state.sp);
+        *debug_output << " path_addr=";
+        format_hex32(*debug_output, path_address);
+        *debug_output << " path=\"" << escape_debug_text(path) << "\" regs=[";
+        for (unsigned i = 0; i < state.r.size(); ++i) {
+          if (i != 0) {
+            *debug_output << ",";
+          }
+          format_hex32(*debug_output, state.r[i]);
+        }
+        *debug_output << "]";
+        for (std::uint32_t offset = 0; offset < 0x30u; offset += 4u) {
+          const auto candidate_address = bus.read32(state.sp + offset);
+          if (!readable_byte_address(bus, candidate_address)) {
+            continue;
+          }
+          const auto candidate = read_c_string(bus, candidate_address, 120);
+          *debug_output << " stack" << std::dec << offset << "=";
+          format_hex32(*debug_output, candidate_address);
+          *debug_output << ":\"" << escape_debug_text(candidate) << "\"";
+        }
+        *debug_output << "]\n";
+        debug_output->flush();
+        ++log_9288t_program_f_search_count;
+      }
+    }
+    if (options.emulate_loader_poweridle && (pc == 0x0214e56au || pc == 0x0214e57au) &&
+        patch_9288t_fat_root_sector.size() == 512u) {
+      const auto &state = cpu.state();
+      std::string current_f_search_path = last_9288t_program_f_search_path;
+      const auto current_path_address = readable_byte_address(bus, state.r[3]) ? bus.read32(state.r[3] + 0x14u) : 0u;
+      if (current_f_search_path.empty() && readable_byte_address(bus, current_path_address)) {
+        current_f_search_path = read_c_string(bus, current_path_address, 180);
+      }
+      const auto local_logical_sector = bus.read32(state.sp + 22u * 4u);
+      const auto root_directory_probe =
+          string_looks_like_9288t_program_path(current_f_search_path) &&
+          (state.r[0] == 0x300u || local_logical_sector == 0x300u);
+      auto buffer = root_directory_probe
+                        ? (bus.read32(state.sp + 23u * 4u) & 0x0fffffffu)
+                        : 0u;
+      if (buffer < 0x02000000u || buffer >= 0x04000000u || !readable_byte_address(bus, buffer) ||
+          bus.read8(buffer) == patch_9288t_fat_root_sector[0]) {
+        buffer = 0;
+      }
+      if (buffer != 0) {
+        for (std::size_t i = 0; i < patch_9288t_fat_root_sector.size(); ++i) {
+          bus.write8(static_cast<std::uint32_t>(buffer + i), patch_9288t_fat_root_sector[i]);
+        }
+        if (debug_output != nullptr && patch_9288t_root_cache_count < 32u) {
+          *debug_output << "[9288t-root-cache-restore step=" << std::dec << executed_steps << " cycles="
+                        << state.cycles << " pc=";
+          format_hex32(*debug_output, pc);
+          *debug_output << " buffer=";
+          format_hex32(*debug_output, buffer);
+          *debug_output << " path=\"" << escape_debug_text(current_f_search_path) << "\"]\n";
+          debug_output->flush();
+        }
+        ++patch_9288t_root_cache_count;
+      }
+    }
+    if ((pc == 0x0214e548u || pc == 0x0214e56au || pc == 0x0214e6d8u || pc == 0x0214e7d2u ||
+         pc == 0x0214e830u || pc == 0x0214e834u || pc == 0x0214ecd0u) &&
+        debug_output != nullptr && !last_9288t_program_f_search_path.empty() &&
+        log_9288t_program_f_search_count < 12u) {
+      const auto &state = cpu.state();
+      *debug_output << "[9288t-f-search-program-stage step=" << std::dec << executed_steps
+                    << " cycles=" << state.cycles << " pc=";
+      format_hex32(*debug_output, pc);
+      *debug_output << " sp=";
+      format_hex32(*debug_output, state.sp);
+      *debug_output << " r0=";
+      format_hex32(*debug_output, state.r[0]);
+      *debug_output << " r3=";
+      format_hex32(*debug_output, state.r[3]);
+      *debug_output << " r4=";
+      format_hex32(*debug_output, state.r[4]);
+      *debug_output << " path=\"" << escape_debug_text(last_9288t_program_f_search_path) << "\"";
+      log_memory_ascii_probe(*debug_output, bus, "entry_r0", state.r[0], 32);
+      log_memory_ascii_probe(*debug_output, bus, "pfile_r3", state.r[3], 80);
+      for (std::uint32_t offset = 0x12u * 4u; offset <= 0x21u * 4u; offset += 4u) {
+        const auto value = bus.read32(state.sp + offset);
+        *debug_output << " local" << std::dec << (offset / 4u) << "=";
+        format_hex32(*debug_output, value);
+      }
+      *debug_output << "]\n";
+      debug_output->flush();
+      ++log_9288t_program_f_search_count;
+    }
+    if ((pc == 0x0214ed00u || pc == 0x0214ed02u) &&
+        debug_output != nullptr && !last_9288t_program_f_search_path.empty() &&
+        log_9288t_program_f_search_count < 16u) {
+      const auto &state = cpu.state();
+      *debug_output << "[9288t-f-search-program-exit step=" << std::dec << executed_steps
+                    << " cycles=" << state.cycles << " pc=";
+      format_hex32(*debug_output, pc);
+      *debug_output << " sp=";
+      format_hex32(*debug_output, state.sp);
+      *debug_output << " entry_sp=";
+      format_hex32(*debug_output, last_9288t_program_f_search_sp);
+      *debug_output << " result_r4=";
+      format_hex32(*debug_output, state.r[4]);
+      *debug_output << " errno=";
+      format_hex32(*debug_output, bus.read32(0x0229e044u));
+      *debug_output << " path=\"" << escape_debug_text(last_9288t_program_f_search_path) << "\" regs=[";
+      for (unsigned i = 0; i < state.r.size(); ++i) {
+        if (i != 0) {
+          *debug_output << ",";
+        }
+        format_hex32(*debug_output, state.r[i]);
+      }
+      *debug_output << "]";
+      for (std::uint32_t offset = 0x12u * 4u; offset <= 0x21u * 4u; offset += 4u) {
+        const auto value = bus.read32(state.sp + offset);
+        *debug_output << " local" << std::dec << (offset / 4u) << "=";
+        format_hex32(*debug_output, value);
+      }
+      *debug_output << "]\n";
+      debug_output->flush();
+      ++log_9288t_program_f_search_count;
+      if (pc == 0x0214ed02u) {
+        last_9288t_program_f_search_path.clear();
+      }
+    }
+    if ((pc == 0x0214d068u || pc == 0x0214d088u || pc == 0x0214d0a8u || pc == 0x0214d0bau) &&
+        debug_output != nullptr && log_9288t_fopen_branch_count < 8u) {
+      const auto &state = cpu.state();
+      *debug_output << "[9288t-fopen-branch step=" << std::dec << executed_steps
+                    << " cycles=" << state.cycles << " pc=";
+      format_hex32(*debug_output, pc);
+      *debug_output << " mode=\"" << last_9288t_fopen_mode << "\" path=\"" << last_9288t_fopen_path << "\"";
+      *debug_output << " result_r4=";
+      format_hex32(*debug_output, state.r[4]);
+      *debug_output << " handle_r0=";
+      format_hex32(*debug_output, state.r[0]);
+      *debug_output << " mode_flags_r2=";
+      format_hex32(*debug_output, state.r[2]);
+      *debug_output << " path_r1=";
+      format_hex32(*debug_output, state.r[1]);
+      *debug_output << " errno=";
+      format_hex32(*debug_output, bus.read32(0x0229e044u));
+      log_memory_ascii_probe(*debug_output, bus, "path", state.r[1], 96);
+      *debug_output << "]\n";
+      debug_output->flush();
+      ++log_9288t_fopen_branch_count;
+      if (pc == 0x0214d0a8u) {
+        ++log_9288t_f_search_return_count;
+      }
+    }
+    if (options.emulate_loader_poweridle && pc == 0x0214d0a8u && !last_9288t_data_fopen_path.empty()) {
+      auto &state = cpu.state();
+      const auto data_write_open =
+          !last_9288t_data_fopen_mode.empty() && last_9288t_data_fopen_mode[0] == 'w' &&
+          (last_9288t_data_fopen_path.find("StartConfig.inf") != std::string::npos ||
+           last_9288t_data_fopen_path.find("alarm.db") != std::string::npos);
+      if (data_write_open && state.r[4] == 0xffffffffu && patch_9288t_data_write_open_count < 32u) {
+        state.r[4] = 0u;
+        state.pc = 0x0214d0bau;
+        state.ext.clear();
+        state.delay.clear();
+        state.halt_mode = c33::HaltMode::None;
+        state.halted = false;
+        state.cycles += 8u;
+        if (debug_output != nullptr) {
+          *debug_output << "[9288t-data-create-result-forced step=" << std::dec << executed_steps
+                        << " cycles=" << state.cycles << " pc=0x0214d0a8 mode=\""
+                        << escape_debug_text(last_9288t_data_fopen_mode) << "\" path=\""
+                        << escape_debug_text(last_9288t_data_fopen_path) << "\"]\n";
+          debug_output->flush();
+        }
+        last_9288t_data_fopen_path.clear();
+        last_9288t_data_fopen_mode.clear();
+        ++patch_9288t_data_write_open_count;
+        continue;
+      }
+    }
+    if (options.emulate_loader_poweridle && pc == 0x0214d088u && !last_9288t_data_fopen_path.empty()) {
+      auto &state = cpu.state();
+      const auto data_empty_file_open =
+          !last_9288t_data_fopen_mode.empty() && last_9288t_data_fopen_mode[0] == 'r' &&
+          (last_9288t_data_fopen_path.find("StartConfig.inf") != std::string::npos ||
+           last_9288t_data_fopen_path.find("alarm.db") != std::string::npos);
+      if (data_empty_file_open && patch_9288t_data_read_open_count < 32u) {
+        state.r[4] = 0u;
+        state.pc = 0x0214d0bau;
+        state.ext.clear();
+        state.delay.clear();
+        state.halt_mode = c33::HaltMode::None;
+        state.halted = false;
+        state.cycles += 8u;
+        bus.write32(0x0229e044u, 0u);
+        if (debug_output != nullptr) {
+          *debug_output << "[9288t-data-empty-read-open-forced step=" << std::dec << executed_steps
+                        << " cycles=" << state.cycles << " pc=0x0214d088 mode=\""
+                        << escape_debug_text(last_9288t_data_fopen_mode) << "\" path=\""
+                        << escape_debug_text(last_9288t_data_fopen_path) << "\"]\n";
+          debug_output->flush();
+        }
+        last_9288t_data_fopen_path.clear();
+        last_9288t_data_fopen_mode.clear();
+        ++patch_9288t_data_read_open_count;
+        continue;
+      }
+    }
+    if ((pc == 0x0214d068u || pc == 0x0214d088u || pc == 0x0214d0a8u || pc == 0x0214d0bau) &&
+        debug_output != nullptr && log_9288t_data_fopen_count < 8u &&
+        !last_9288t_data_fopen_path.empty()) {
+      auto &state = cpu.state();
+      const auto data_write_open =
+          !last_9288t_data_fopen_mode.empty() && last_9288t_data_fopen_mode[0] == 'w' &&
+          (last_9288t_data_fopen_path.find("StartConfig.inf") != std::string::npos ||
+           last_9288t_data_fopen_path.find("alarm.db") != std::string::npos);
+      if (pc == 0x0214d0a8u && data_write_open && state.r[4] == 0xffffffffu &&
+          patch_9288t_data_write_open_count < 32u) {
+        state.r[4] = 0u;
+        state.pc = 0x0214d0bau;
+        state.ext.clear();
+        state.delay.clear();
+        state.halt_mode = c33::HaltMode::None;
+        state.halted = false;
+        state.cycles += 8u;
+        *debug_output << "[9288t-data-create-result-forced step=" << std::dec << executed_steps
+                      << " cycles=" << state.cycles << " pc=0x0214d0a8 mode=\""
+                      << escape_debug_text(last_9288t_data_fopen_mode) << "\" path=\""
+                      << escape_debug_text(last_9288t_data_fopen_path) << "\"]\n";
+        debug_output->flush();
+        ++patch_9288t_data_write_open_count;
+        continue;
+      }
+      *debug_output << "[9288t-data-fopen-result step=" << std::dec << executed_steps
+                    << " cycles=" << state.cycles << " pc=";
+      format_hex32(*debug_output, pc);
+      *debug_output << " mode=\"" << escape_debug_text(last_9288t_data_fopen_mode)
+                    << "\" path=\"" << escape_debug_text(last_9288t_data_fopen_path) << "\"";
+      *debug_output << " result_r4=";
+      format_hex32(*debug_output, state.r[4]);
+      *debug_output << " handle_r0=";
+      format_hex32(*debug_output, state.r[0]);
+      *debug_output << " errno=";
+      format_hex32(*debug_output, bus.read32(0x0229e044u));
+      log_memory_ascii_probe(*debug_output, bus, "path", state.r[1], 96);
+      *debug_output << "]\n";
+      debug_output->flush();
+      ++log_9288t_data_fopen_count;
+      if (pc == 0x0214d088u || pc == 0x0214d0a8u || pc == 0x0214d0bau) {
+        last_9288t_data_fopen_path.clear();
+        last_9288t_data_fopen_mode.clear();
+      }
+    }
+    if (options.emulate_loader_poweridle && pc == 0x021524f4u) {
+      auto &state = cpu.state();
+      const auto return_pc = bus.read32(state.sp) & 0x0ffffffeu;
+      if (is_sdram_executable_return(bus, return_pc)) {
+        auto fold_ascii = [](std::uint32_t value) {
+          auto ch = static_cast<std::uint8_t>(value & 0xffu);
+          if (ch >= static_cast<std::uint8_t>('a') && ch <= static_cast<std::uint8_t>('z')) {
+            ch = static_cast<std::uint8_t>(ch - ('a' - 'A'));
+          }
+          return ch;
+        };
+        const auto lhs = fold_ascii(state.r[6]);
+        const auto rhs = fold_ascii(state.r[7]);
+        const auto raw_lhs = static_cast<std::uint8_t>(state.r[6] & 0xffu);
+        const auto raw_rhs = static_cast<std::uint8_t>(state.r[7] & 0xffu);
+        state.r[4] = lhs == rhs ? 1u : 0u;
+        state.sp += 4u;
+        state.pc = return_pc;
+        state.ext.clear();
+        state.delay.clear();
+        state.halt_mode = c33::HaltMode::None;
+        state.halted = false;
+        state.cycles += 8u;
+        if (debug_output != nullptr && log_9288t_icmpchar_patch_count < 4u &&
+            (raw_lhs != lhs || raw_rhs != rhs || lhs == rhs)) {
+          *debug_output << "[9288t-icmpchar-patched step=" << std::dec << executed_steps
+                        << " cycles=" << state.cycles << " lhs=0x" << std::hex << std::setw(2)
+                        << std::setfill('0') << static_cast<unsigned>(raw_lhs) << " rhs=0x" << std::setw(2)
+                        << static_cast<unsigned>(raw_rhs) << " folded_lhs=0x" << std::setw(2)
+                        << static_cast<unsigned>(lhs) << " folded_rhs=0x" << std::setw(2)
+                        << static_cast<unsigned>(rhs) << std::setfill(' ') << " result=" << std::dec
+                        << state.r[4] << " return=";
+          format_hex32(*debug_output, state.pc);
+          *debug_output << "]\n";
+          debug_output->flush();
+          ++log_9288t_icmpchar_patch_count;
+        }
+        continue;
+      }
+    }
+    if (options.emulate_loader_poweridle && pc == 0x0214ef98u) {
+      auto &state = cpu.state();
+      const auto dir_entry = state.r[9];
+      const auto dest_address = bus.read32(state.sp + 4u);
+      if (readable_byte_address(bus, dir_entry) && readable_byte_address(bus, dest_address)) {
+        const auto first = bus.read8(dir_entry);
+        const auto attr = bus.read8(dir_entry + 11u);
+        if (first != 0x00u && first != 0xe5u && first != static_cast<std::uint8_t>('.') &&
+            (attr & 0x0fu) != 0x0fu) {
+          const auto matched_next = match_fat83_path_component(bus, dir_entry, dest_address);
+          if (matched_next != 0u) {
+            const auto return_pc = bus.read32(state.sp) & 0x0ffffffeu;
+            state.r[4] = matched_next;
+            state.sp += 4u;
+            state.pc = return_pc;
+            state.ext.clear();
+            state.delay.clear();
+            state.halt_mode = c33::HaltMode::None;
+            state.halted = false;
+            state.cycles += 8u;
+            const auto dest_text = read_c_string(bus, dest_address, 160);
+            const auto is_program_path = string_looks_like_9288t_program_path(dest_text);
+            if (debug_output != nullptr &&
+                (log_9288t_name_check_patch_count < 8u ||
+                 (is_program_path && log_9288t_program_name_check_count < 16u))) {
+              *debug_output << "[9288t-name-check-fat83-patched step=" << std::dec << executed_steps
+                            << " cycles=" << state.cycles << " entry=";
+              format_hex32(*debug_output, dir_entry);
+              log_memory_ascii_probe(*debug_output, bus, "entry", dir_entry, 32);
+              *debug_output << " dest=";
+              format_hex32(*debug_output, dest_address);
+              log_memory_ascii_probe(*debug_output, bus, "dest", dest_address, 96);
+              *debug_output << " next=";
+              format_hex32(*debug_output, matched_next);
+              *debug_output << " return=";
+              format_hex32(*debug_output, state.pc);
+              *debug_output << "]\n";
+              debug_output->flush();
+              ++log_9288t_name_check_patch_count;
+              if (is_program_path) {
+                ++log_9288t_program_name_check_count;
+              }
+            }
+            continue;
+          }
+        }
+      }
+    }
+    if (options.emulate_loader_poweridle && pc == 0x0214ef98u && debug_output != nullptr) {
+      const auto &state = cpu.state();
+      std::string path;
+      std::uint32_t path_address = 0;
+      const auto dest_argument = bus.read32(state.sp + 4u);
+      if (readable_byte_address(bus, dest_argument)) {
+        const auto candidate = read_c_string(bus, dest_argument, 160);
+        if (string_looks_like_9288t_program_path(candidate)) {
+          path = candidate;
+          path_address = dest_argument;
+        }
+      }
+      for (unsigned reg = 0; reg < state.r.size(); ++reg) {
+        if (!path.empty()) {
+          break;
+        }
+        if (!readable_byte_address(bus, state.r[reg])) {
+          continue;
+        }
+        const auto candidate = read_c_string(bus, state.r[reg], 160);
+        if (string_looks_like_9288t_program_path(candidate)) {
+          path = candidate;
+          path_address = state.r[reg];
+          break;
+        }
+      }
+      if (path.empty()) {
+        for (std::uint32_t offset = 0; offset < 0x60u; offset += 4u) {
+          const auto candidate_address = bus.read32(state.sp + offset);
+          if (!readable_byte_address(bus, candidate_address)) {
+            continue;
+          }
+          const auto candidate = read_c_string(bus, candidate_address, 160);
+          if (string_looks_like_9288t_program_path(candidate)) {
+            path = candidate;
+            path_address = candidate_address;
+            break;
+          }
+        }
+      }
+      const bool is_program_check = string_looks_like_9288t_program_path(path);
+      if ((is_program_check && log_9288t_program_name_check_count < 16u) ||
+          log_9288t_name_check_count < 4u) {
+        last_9288t_name_check_path = path;
+        last_9288t_name_check_source = state.r[9];
+        *debug_output << "[9288t-name-check-entry step=" << std::dec << executed_steps
+                      << " cycles=" << state.cycles << " pc=";
+        format_hex32(*debug_output, pc);
+        *debug_output << " drive_r6=";
+        format_hex32(*debug_output, state.r[6]);
+        *debug_output << " is_root_r7=";
+        format_hex32(*debug_output, state.r[7]);
+        *debug_output << " lfninfo_r8=";
+        format_hex32(*debug_output, state.r[8]);
+        *debug_output << " entry_r9=";
+        format_hex32(*debug_output, state.r[9]);
+        *debug_output << " dest_arg=";
+        format_hex32(*debug_output, dest_argument);
+        *debug_output << " path_addr=";
+        format_hex32(*debug_output, path_address);
+        *debug_output << " path=\"" << escape_debug_text(path) << "\"";
+        *debug_output << " regs=[";
+        for (unsigned i = 0; i < state.r.size(); ++i) {
+          if (i != 0) {
+            *debug_output << ",";
+          }
+          format_hex32(*debug_output, state.r[i]);
+        }
+        *debug_output << "]";
+        for (std::uint32_t offset = 0; offset < 0x30u; offset += 4u) {
+          const auto candidate_address = bus.read32(state.sp + offset);
+          if (!readable_byte_address(bus, candidate_address)) {
+            continue;
+          }
+          const auto candidate = read_c_string(bus, candidate_address, 160);
+          *debug_output << " stack" << std::dec << offset << "=";
+          format_hex32(*debug_output, candidate_address);
+          *debug_output << ":\"" << escape_debug_text(candidate) << "\"";
+        }
+        log_memory_ascii_probe(*debug_output, bus, "lfninfo", state.r[8], 32);
+        log_memory_ascii_probe(*debug_output, bus, "entry", state.r[9], 32);
+        log_memory_ascii_probe(*debug_output, bus, "r10", state.r[10], 96);
+        log_memory_ascii_probe(*debug_output, bus, "r11", state.r[11], 96);
+        *debug_output << "]\n";
+        debug_output->flush();
+        ++log_9288t_name_check_count;
+        if (is_program_check) {
+          ++log_9288t_program_name_check_count;
+        }
+      }
+    }
+    if (options.emulate_loader_poweridle && (pc == 0x0214e834u || pc == 0x0214eb9eu) &&
+        debug_output != nullptr && !last_9288t_name_check_path.empty() && log_9288t_name_check_count < 8u) {
+      const auto &state = cpu.state();
+      *debug_output << "[9288t-name-check-return step=" << std::dec << executed_steps
+                    << " cycles=" << state.cycles << " pc=";
+      format_hex32(*debug_output, pc);
+      *debug_output << " result_r4=";
+      format_hex32(*debug_output, state.r[4]);
+      *debug_output << " last_entry=";
+      format_hex32(*debug_output, last_9288t_name_check_source);
+      *debug_output << " path=\"" << escape_debug_text(last_9288t_name_check_path) << "\"";
+      if (state.r[4] != 0u) {
+        log_memory_ascii_probe(*debug_output, bus, "next", state.r[4], 80);
+      }
+      *debug_output << "]\n";
+      debug_output->flush();
+      ++log_9288t_name_check_count;
+      last_9288t_name_check_path.clear();
+    }
+    if (pc == 0x020f5feeu && debug_output != nullptr &&
+        log_9288t_desktop_app_check_count < 16u) {
+      auto &state = cpu.state();
+      *debug_output << "[9288t-desktop-app-check-result step=" << std::dec << executed_steps
+                    << " cycles=" << state.cycles << " pc=";
+      format_hex32(*debug_output, pc);
+      *debug_output << " result_r0=";
+      format_hex32(*debug_output, state.r[0]);
+      *debug_output << " path_r6=";
+      format_hex32(*debug_output, state.r[6]);
+      log_memory_ascii_probe(*debug_output, bus, "path", state.r[6], 96);
+      *debug_output << " arg_r7=";
+      format_hex32(*debug_output, state.r[7]);
+      log_memory_ascii_probe(*debug_output, bus, "arg", state.r[7], 64);
+      *debug_output << "]\n";
+      debug_output->flush();
+      ++log_9288t_desktop_app_check_count;
+    }
+    if (pc == 0x020f6028u && debug_output != nullptr &&
+        log_9288t_desktop_open_entry_count < 16u) {
+      const auto &state = cpu.state();
+      *debug_output << "[9288t-desktop-open-entry step=" << std::dec << executed_steps
+                    << " cycles=" << state.cycles << " pc=";
+      format_hex32(*debug_output, pc);
+      *debug_output << " path_r6=";
+      format_hex32(*debug_output, state.r[6]);
+      log_memory_ascii_probe(*debug_output, bus, "path", state.r[6], 96);
+      *debug_output << " mode_r7=";
+      format_hex32(*debug_output, state.r[7]);
+      log_memory_ascii_probe(*debug_output, bus, "mode", state.r[7], 16);
+      *debug_output << "]\n";
+      debug_output->flush();
+      ++log_9288t_desktop_open_entry_count;
+    }
+    if (pc == 0x020f602eu && debug_output != nullptr &&
+        log_9288t_desktop_open_result_count < 16u) {
+      const auto &state = cpu.state();
+      *debug_output << "[9288t-desktop-open-result step=" << std::dec << executed_steps
+                    << " cycles=" << state.cycles << " pc=";
+      format_hex32(*debug_output, pc);
+      *debug_output << " result_r0=";
+      format_hex32(*debug_output, state.r[0]);
+      *debug_output << " path_r6=";
+      format_hex32(*debug_output, state.r[6]);
+      *debug_output << " errno=";
+      format_hex32(*debug_output, bus.read32(0x0229e044u));
+      log_memory_ascii_probe(*debug_output, bus, "path", state.r[6], 96);
+      *debug_output << "]\n";
+      debug_output->flush();
+      ++log_9288t_desktop_open_result_count;
     }
     if (options.emulate_loader_poweridle && pc == 0x0211f942u && !lowram_helper_pending) {
       auto &state = cpu.state();
@@ -4802,6 +6060,27 @@ int main(int argc, char **argv) {
                       << state.sp << std::setfill(' ') << "]\n";
         debug_output->flush();
         lowram_helper_complete_logged = true;
+      }
+      continue;
+    }
+    if (options.emulate_loader_poweridle && (pc == 0x0213a170u || pc == 0x0213a172u) &&
+        (bus.read32(cpu.state().sp + 4u) & 0x0ffffffeu) == 0x02139f2eu) {
+      auto &state = cpu.state();
+      state.r[0] = 0x000186a0u;
+      state.r[4] = 1u;
+      state.pc = 0x0213a182u;
+      state.ext.clear();
+      state.delay.clear();
+      state.halt_mode = c33::HaltMode::None;
+      state.halted = false;
+      state.cycles += 0x186a0u;
+      if (debug_output != nullptr && !skip_9288t_lcd_ready_delay_logged) {
+        *debug_output << "[wait-skip kind=9288t-lcd-ready-delay step=" << std::dec << executed_steps
+                      << " cycles=" << state.cycles << " from=";
+        format_hex32(*debug_output, pc);
+        *debug_output << " return=0x02139f2e]\n";
+        debug_output->flush();
+        skip_9288t_lcd_ready_delay_logged = true;
       }
       continue;
     }
@@ -4898,6 +6177,55 @@ int main(int argc, char **argv) {
         }
         continue;
       }
+      state.pc = 0x021776d0u;
+      state.ext.clear();
+      state.delay.clear();
+      state.halt_mode = c33::HaltMode::None;
+      state.halted = false;
+      state.psr.set_ie(true);
+      state.psr.set_il(0);
+      state.cycles += 48000u;
+      if (options.run_peripherals) {
+        bus.advance_peripherals(48000u);
+        peripheral_cycle_accum = 0;
+        request_peripheral_interrupts(cpu, bus);
+      }
+      if (debug_output != nullptr && !skip_9288t_poweridle_task_logged) {
+        *debug_output << "[9288t-poweridle-task-yield step=" << std::dec << executed_steps
+                      << " cycles=" << state.cycles << " entry=";
+        format_hex32(*debug_output, pc);
+        *debug_output << " sp=";
+        format_hex32(*debug_output, state.sp);
+        *debug_output << " scheduler=0x021776d0]\n";
+        debug_output->flush();
+        skip_9288t_poweridle_task_logged = true;
+      }
+      continue;
+    }
+    if (options.emulate_loader_poweridle &&
+        (pc == 0x02178ba6u || pc == 0x02178baeu || pc == 0x02178bb0u) &&
+        !readable_byte_address(bus, cpu.state().r[0])) {
+      auto &state = cpu.state();
+      const auto bad_pointer = state.r[0];
+      state.r[2] = 0u;
+      state.r[4] = 0u;
+      state.pc = 0x02178bb4u;
+      state.ext.clear();
+      state.delay.clear();
+      state.halt_mode = c33::HaltMode::None;
+      state.halted = false;
+      state.cycles += 8u;
+      if (debug_output != nullptr && !skip_9288t_invalid_string_scan_logged) {
+        *debug_output << "[9288t-invalid-string-scan-skipped step=" << std::dec << executed_steps
+                      << " cycles=" << state.cycles << " pc=";
+        format_hex32(*debug_output, pc);
+        *debug_output << " pointer=";
+        format_hex32(*debug_output, bad_pointer);
+        *debug_output << " resume=0x02178bb4]\n";
+        debug_output->flush();
+        skip_9288t_invalid_string_scan_logged = true;
+      }
+      continue;
     }
     if (options.emulate_loader_poweridle && executed_steps >= 100000u && pc >= 0x00002600u && pc < 0x00004000u) {
       auto &state = cpu.state();
@@ -4983,7 +6311,7 @@ int main(int argc, char **argv) {
       }
       continue;
     }
-    if (options.emulate_loader_poweridle && pc == 0x02175402u &&
+    if (false && options.emulate_loader_poweridle && pc == 0x02175402u &&
         is_9288t_poweridle_pc(cpu.state().r[7])) {
       auto &state = cpu.state();
       const auto entry = state.r[7] & 0x0ffffffeu;
@@ -5369,6 +6697,26 @@ int main(int argc, char **argv) {
         executed_steps += charged_wait_skip_steps(options, div1_loop_skip.instructions);
         if (should_log_wait_skip(wait_skip_log_counts, 17u, div1_loop_skip.pc)) {
           log_div1_loop_skip(*debug_output, executed_steps, cpu.state(), div1_loop_skip);
+        }
+        if (options.run_peripherals) {
+          const auto cycles_after = cpu.state().cycles;
+          peripheral_cycle_accum += cycles_after >= cycles_before ? cycles_after - cycles_before : 0;
+          if (peripheral_cycle_accum >= options.peripheral_quantum) {
+            bus.advance_peripherals(peripheral_cycle_accum);
+            peripheral_cycle_accum = 0;
+            request_peripheral_interrupts(cpu, bus);
+          }
+        }
+        continue;
+      }
+      RegisterIncrementSkipResult odd_word_table_scan_skip;
+      if (try_skip_9288t_odd_word_table_scan_loop(cpu, bus, odd_word_table_scan_skip)) {
+        if (options.trace_tail != 0) {
+          record_trace_tail(trace_tail, trace_tail_next, options.trace_tail, pc, bus.fetch16(pc));
+        }
+        executed_steps += charged_wait_skip_steps(options, odd_word_table_scan_skip.instructions);
+        if (should_log_wait_skip(wait_skip_log_counts, 18u, odd_word_table_scan_skip.pc)) {
+          log_register_increment_wait_skip(*debug_output, executed_steps, cpu.state(), odd_word_table_scan_skip);
         }
         if (options.run_peripherals) {
           const auto cycles_after = cpu.state().cycles;

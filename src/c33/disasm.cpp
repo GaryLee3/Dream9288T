@@ -129,9 +129,9 @@ std::string disassemble_basic(std::uint16_t op) {
     if (bits(op, 9, 4) <= 0b0011 && low_kind == 0) {
       switch (table_index) {
       case 0b00000:
-        return r ? "<invalid-nop>" : "nop";
+        return "nop";
       case 0b00001:
-        return r ? "<invalid-slp>" : "slp";
+        return "slp";
       case 0b00010:
         return r ? "<invalid-halt>" : "halt";
       case 0b01000:
@@ -202,6 +202,23 @@ std::string disassemble_basic(std::uint16_t op) {
     }
     if (bits(op, 9, 4) <= 0b0011 && low_kind == 2 && table_index == 0b00000) {
       return "nop";
+    }
+    if (bits(op, 9, 4) <= 0b0011 &&
+        ((low_kind == 0 && table_index == 0b01010) ||
+         (low_kind == 2 && table_index >= 0b01000 && table_index <= 0b01011) ||
+         (low_kind == 3 && table_index >= 0b01000 && table_index <= 0b01011))) {
+      switch (table_index) {
+      case 0b01000:
+        return std::string(low_kind == 3 ? "divu.w " : "pushn ") + reg(r);
+      case 0b01001:
+        return std::string(low_kind == 3 ? "div.w " : "popn ") + reg(r);
+      case 0b01010:
+        return "repeat " + reg(r);
+      case 0b01011:
+        return low_kind == 3 ? "repeat " + hex_value(r) : "jpr " + reg(r);
+      default:
+        break;
+      }
     }
 
     static constexpr std::array<const char *, 16> kJumpNames = {
