@@ -24,6 +24,8 @@ boot0、boot1、loader、kernel 启动链路跑起来。当前 CPU 指令集已�
 ## 详细文档
 
 - [C33 核解释器开发与 GNU33 验证方法](docs/c33-core-gnu33-validation.md)
+- [9288T / Epson S1C33 emulator bring-up 记录](docs/9288t-emulator-bringup.zh-CN.md)
+- [9288T keyboard matrix](docs/keyboard_matrix_9288T.md)
 
 ## 目录结构
 

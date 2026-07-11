@@ -6,9 +6,6 @@ param(
   [string]$LiveStatusJs = "tools\nand\stage\live_status.js",
   [string]$FinalBmp = "tools\nand\stage\real_nand_lcdc.bmp",
   [int]$IntervalSteps = 250000,
-  [int]$PeripheralQuantum = 8192,
-  [switch]$NoRunPeripherals,
-  [switch]$NoWaitSkip,
   [switch]$OpenPreview
 )
 
@@ -37,9 +34,6 @@ if (-not (Test-Path -LiteralPath $resolvedDump)) {
 if ($IntervalSteps -le 0) {
   throw "IntervalSteps must be positive"
 }
-if ($PeripheralQuantum -le 0) {
-  throw "PeripheralQuantum must be positive"
-}
 
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $resolvedLiveBmp) | Out-Null
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $resolvedLiveStatusJs) | Out-Null
@@ -59,13 +53,6 @@ $args = @(
   "--load-nand-boot-page", "0", $resolvedDump, "0",
   "--nand-dump", $resolvedDump
 )
-
-if (-not $NoRunPeripherals) {
-  $args += @("--run-peripherals", "--peripheral-quantum", [string]$PeripheralQuantum)
-}
-if (-not $NoWaitSkip) {
-  $args += @("--skip-wait-loops", "--compress-wait-skip-steps")
-}
 
 & $resolvedEmulator @args
 if ($LASTEXITCODE -ne 0) {

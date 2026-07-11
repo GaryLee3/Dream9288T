@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "states": {
+    "startup.first_frame": {
+      "width": 240,
+      "height": 160,
+      "bytes": 115200,
+      "crc32": "e80a18c8"
+    },
+    "startup.ready_frame": {
+      "width": 240,
+      "height": 160,
+      "bytes": 115200,
+      "crc32": "e80a18c8"
+    },
+    "home.baseline": {
+      "width": 240,
+      "height": 160,
+      "bytes": 115200,
+      "crc32": "e80a18c8"
+    },
+    "single_key_enter_matrix.after": {
+      "width": 240,
+      "height": 160,
+      "bytes": 115200,
+      "crc32": "ad8e5b18"
+    },
+    "long_hold_right.after": {
+      "width": 240,
+      "height": 160,
+      "bytes": 115200,
+      "crc32": "ad8e5b18"
+    },
+    "combo_shift_right.after": {
+      "width": 240,
+      "height": 160,
+      "bytes": 115200,
+      "crc32": "4c2839f4"
+    },
+    "text_keys_a_s.after": {
+      "width": 240,
+      "height": 160,
+      "bytes": 115200,
+      "crc32": "4c2839f4"
+    },
+    "text_keys_s.after": {
+      "width": 240,
+      "height": 160,
+      "bytes": 115200,
+      "crc32": "4c2839f4"
+    },
+    "explicit_key_token_enter.after": {
+      "width": 240,
+      "height": 160,
+      "bytes": 115200,
+      "crc32": "4c2839f4"
+    }
+  }
+}

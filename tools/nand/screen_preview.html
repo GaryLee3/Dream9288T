@@ -18,7 +18,9 @@
 
     body {
       margin: 0;
-      min-height: 100vh;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
       display: grid;
       grid-template-rows: auto 1fr;
     }
@@ -41,58 +43,171 @@
     }
 
     #status {
-      min-width: 180px;
+      width: 108px;
+      flex: 0 0 108px;
       text-align: right;
       font-size: 13px;
       color: #50564c;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 0 0 auto;
+    }
+
+    .utility-button {
+      width: 138px;
+      min-height: 30px;
+      padding: 4px 10px;
+      border: 1px solid #b7bcae;
+      border-radius: 6px;
+      background: #eef4ef;
+      color: #151713;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 650;
     }
 
     main {
       display: grid;
-      grid-template-columns: 1fr 300px;
+      grid-template-columns: minmax(0, 1fr);
       min-height: 0;
+      height: 100%;
+      overflow: hidden;
+      contain: layout paint;
+    }
+
+    body.show-diagnostics main {
+      grid-template-columns: minmax(0, 1fr) 340px;
     }
 
     .viewport {
       min-width: 0;
       min-height: 0;
+      height: 100%;
+      max-height: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 12px 18px 18px;
+      overflow-x: hidden;
+      overflow-y: auto;
+      scrollbar-gutter: stable both-edges;
+      scrollbar-color: #8d9386 #dfe3da;
+      scrollbar-width: thin;
+      overscroll-behavior: contain;
+      align-items: stretch;
+      isolation: isolate;
+      background: #e9ebe4;
+    }
+
+    .screen-zone {
+      min-width: 0;
+      min-height: 0;
+      width: 100%;
+      flex: 0 0 auto;
       display: grid;
       place-items: center;
-      padding: 18px;
-      background:
-        linear-gradient(45deg, #dedfd9 25%, transparent 25%),
-        linear-gradient(-45deg, #dedfd9 25%, transparent 25%),
-        linear-gradient(45deg, transparent 75%, #dedfd9 75%),
-        linear-gradient(-45deg, transparent 75%, #dedfd9 75%);
-      background-position: 0 0, 0 8px, 8px -8px, -8px 0;
-      background-size: 16px 16px;
+      align-self: stretch;
+      justify-self: stretch;
+      overflow: hidden;
     }
 
     .screen-wrap {
-      width: min(100%, calc(100vh * 3 / 2 - 92px));
-      max-width: 960px;
+      width: min(960px, 100%, calc(48vh * 3 / 2));
+      max-width: 100%;
+      max-height: 100%;
       aspect-ratio: 3 / 2;
+      position: relative;
       display: grid;
       place-items: center;
+      overflow: hidden;
       border: 1px solid #20241d;
-      background: #ffffff;
-      box-shadow: 0 10px 28px rgb(0 0 0 / 16%);
+      background: #f7f9f3;
+      box-shadow: inset 0 0 0 1px rgb(255 255 255 / 36%),
+                  inset 0 0 18px rgb(0 0 0 / 12%),
+                  0 10px 28px rgb(0 0 0 / 16%);
     }
 
-    img {
+    body.show-diagnostics .screen-wrap {
+      width: min(720px, 100%, calc(38vh * 3 / 2));
+    }
+
+    .keyboard-zone {
+      min-width: 0;
+      min-height: 0;
+      width: 100%;
+      max-height: none;
+      flex: 1 1 320px;
+      display: block;
+      align-self: stretch;
+      justify-self: stretch;
+      overflow-x: auto;
+      overflow-y: auto;
+      scrollbar-gutter: stable both-edges;
+      scrollbar-color: #8d9386 #dfe3da;
+      scrollbar-width: thin;
+      overscroll-behavior: contain;
+    }
+
+    canvas {
       width: 100%;
       height: 100%;
+      position: relative;
+      z-index: 1;
+      display: block;
       object-fit: contain;
       image-rendering: pixelated;
     }
 
     aside {
-      display: grid;
+      display: none;
       align-content: start;
       gap: 14px;
       padding: 16px;
       border-left: 1px solid #d5d8cf;
       background: #fbfbf8;
+      width: 340px;
+      min-width: 0;
+      max-height: calc(100vh - 56px);
+      overflow-x: hidden;
+      overflow-y: scroll;
+      overscroll-behavior: contain;
+      scrollbar-gutter: stable;
+      scrollbar-color: #8d9386 #eef1ea;
+      scrollbar-width: thin;
+      contain: layout paint;
+    }
+
+    body.show-diagnostics aside {
+      display: grid;
+    }
+
+    .viewport::-webkit-scrollbar,
+    .keyboard-zone::-webkit-scrollbar,
+    aside::-webkit-scrollbar {
+      width: 12px;
+      height: 12px;
+    }
+
+    .viewport::-webkit-scrollbar-track,
+    .keyboard-zone::-webkit-scrollbar-track,
+    aside::-webkit-scrollbar-track {
+      background: #dfe3da;
+    }
+
+    .viewport::-webkit-scrollbar-thumb,
+    .keyboard-zone::-webkit-scrollbar-thumb,
+    aside::-webkit-scrollbar-thumb {
+      background: #8d9386;
+      border: 2px solid #dfe3da;
+      border-radius: 8px;
     }
 
     .meter {
@@ -110,8 +225,12 @@
     .meter dd {
       margin: 0;
       font-family: Consolas, "Cascadia Mono", monospace;
+      font-variant-numeric: tabular-nums;
       color: #151713;
-      overflow-wrap: anywhere;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .badge {
@@ -167,6 +286,149 @@
       gap: 8px;
     }
 
+    .keys {
+      display: grid;
+      gap: 8px;
+      font-size: 13px;
+      color: #4c5148;
+    }
+
+    .key-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+
+    .key,
+    .kbd-key {
+      min-height: 28px;
+      display: grid;
+      place-items: center;
+      border: 1px solid #b7bcae;
+      border-radius: 6px;
+      background: #ffffff;
+      color: #151713;
+      font-family: Consolas, "Cascadia Mono", monospace;
+    }
+
+    .key.down,
+    .kbd-key.down {
+      background: #d9ece0;
+      border-color: #4c9a68;
+      color: #0e5d2d;
+      font-weight: 700;
+    }
+
+    .kbd-key.disabled {
+      cursor: default;
+      opacity: 0.62;
+      background: #e0e3dc;
+    }
+
+    .keyboard-panel {
+      width: min(100%, 980px);
+      min-width: 720px;
+      margin: 0 auto;
+      display: grid;
+      gap: 8px;
+      padding: 10px;
+      border: 1px solid #c3c8bb;
+      border-radius: 8px;
+      background: #eef0ea;
+      box-shadow: 0 8px 20px rgb(0 0 0 / 10%);
+    }
+
+    .top-buttons,
+    .keyboard-row {
+      display: grid;
+      gap: 5px;
+    }
+
+    .top-buttons {
+      grid-template-columns: repeat(6, minmax(54px, 1fr));
+      max-width: 520px;
+      justify-self: end;
+    }
+
+    .keyboard-row.k12 {
+      grid-template-columns: repeat(12, minmax(42px, 1fr));
+    }
+
+    .keyboard-row.k11 {
+      grid-template-columns: 1.45fr repeat(10, minmax(42px, 1fr));
+    }
+
+    .keyboard-row.k9 {
+      grid-template-columns: 1.7fr repeat(10, minmax(42px, 1fr));
+    }
+
+    .keyboard-row.k8 {
+      grid-template-columns: repeat(4, minmax(42px, 1fr)) 1.9fr 3fr repeat(3, minmax(42px, 1fr));
+    }
+
+    .kbd-key {
+      min-height: 40px;
+      padding: 3px 4px;
+      background: linear-gradient(#f9faf7, #d5d9cf);
+      color: #141812;
+      cursor: pointer;
+      user-select: none;
+      text-align: center;
+      font-size: 13px;
+      line-height: 1.1;
+    }
+
+    .kbd-key small {
+      display: block;
+      color: #5a6255;
+      font-size: 10px;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      line-height: 1.1;
+    }
+
+    .kbd-key.round {
+      min-height: 36px;
+      border-radius: 999px;
+    }
+
+    .kbd-key.wide {
+      min-height: 44px;
+    }
+
+    .input-state {
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-variant-numeric: tabular-nums;
+      color: #151713;
+      min-height: 18px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .uart-log {
+      display: grid;
+      gap: 8px;
+      font-size: 13px;
+      color: #4c5148;
+    }
+
+    #uartText {
+      min-height: 96px;
+      max-height: 180px;
+      margin: 0;
+      padding: 8px;
+      overflow: auto;
+      border: 1px solid #d5d8cf;
+      border-radius: 6px;
+      background: #ffffff;
+      color: #151713;
+      font-family: Consolas, "Microsoft YaHei UI", "Cascadia Mono", monospace;
+      font-size: 12px;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
     button {
       cursor: pointer;
       background: #e7efe9;
@@ -184,6 +446,8 @@
       }
 
       #status {
+        width: 100%;
+        flex-basis: auto;
         text-align: left;
       }
 
@@ -191,9 +455,86 @@
         grid-template-columns: 1fr;
       }
 
+      body.show-diagnostics main {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr) minmax(180px, 35vh);
+      }
+
+      .viewport {
+        padding: 12px;
+      }
+
+      .screen-wrap {
+        width: min(100%, calc(36vh * 3 / 2));
+      }
+
+      body.show-diagnostics .screen-wrap {
+        width: min(100%, calc(28vh * 3 / 2));
+      }
+
       aside {
         border-left: 0;
         border-top: 1px solid #d5d8cf;
+        max-height: none;
+        min-height: 0;
+      }
+
+      .keyboard-zone {
+        display: block;
+      }
+
+      .keyboard-panel {
+        width: 100%;
+        min-width: 0;
+        gap: 6px;
+        padding: 8px;
+      }
+
+      .top-buttons,
+      .keyboard-row {
+        min-width: 0;
+        gap: 3px;
+      }
+
+      .top-buttons {
+        grid-template-columns: repeat(6, minmax(34px, 1fr));
+        max-width: none;
+        justify-self: stretch;
+      }
+
+      .keyboard-row.k12 {
+        grid-template-columns: repeat(12, minmax(24px, 1fr));
+      }
+
+      .keyboard-row.k11 {
+        grid-template-columns: 1.35fr repeat(10, minmax(24px, 1fr));
+      }
+
+      .keyboard-row.k9 {
+        grid-template-columns: 1.55fr repeat(10, minmax(24px, 1fr));
+      }
+
+      .keyboard-row.k8 {
+        grid-template-columns: repeat(4, minmax(24px, 1fr)) 1.6fr 2.1fr repeat(3, minmax(24px, 1fr));
+      }
+
+      .kbd-key {
+        min-height: 34px;
+        padding: 2px 1px;
+        border-radius: 5px;
+        font-size: 11px;
+      }
+
+      .kbd-key small {
+        font-size: 8px;
+      }
+
+      .kbd-key.round {
+        min-height: 32px;
+      }
+
+      .kbd-key.wide {
+        min-height: 36px;
       }
     }
   </style>
@@ -201,18 +542,100 @@
 <body>
   <header>
     <h1>C33 LCDC Preview</h1>
-    <div id="status">Waiting</div>
+    <div class="header-actions">
+      <button id="diagnosticsToggle" class="utility-button" type="button">Diagnostics</button>
+      <div id="status">Waiting</div>
+    </div>
   </header>
-  <main>
+  <main id="app" tabindex="0">
     <section class="viewport">
-      <div class="screen-wrap">
-        <img id="screen" src="stage/live_lcdc.bmp" alt="LCDC framebuffer preview">
+      <div class="screen-zone">
+        <div class="screen-wrap">
+          <canvas id="screen" width="240" height="160" aria-label="LCDC framebuffer preview"></canvas>
+        </div>
+      </div>
+      <div class="keyboard-zone">
+        <div class="keyboard-panel" aria-label="9288T keyboard matrix">
+        <div class="top-buttons">
+          <div class="kbd-key round" data-matrix="0:7">开始<small>R0:C7</small></div>
+          <div class="kbd-key round" data-matrix="1:7">翻译<small>R1:C7</small></div>
+          <div class="kbd-key round" data-matrix="2:7">朗文<small>R2:C7</small></div>
+          <div class="kbd-key round" data-matrix="3:7">考场<small>R3:C7</small></div>
+          <div class="kbd-key round disabled">灯光<small>GPIO?</small></div>
+          <div class="kbd-key round" data-matrix="4:7">Power<small>R4:C7</small></div>
+        </div>
+        <div class="keyboard-row k12">
+          <div class="kbd-key" data-matrix="0:0">MP3<small>R0:C0</small></div>
+          <div class="kbd-key" data-matrix="1:0">1<small>R1:C0</small></div>
+          <div class="kbd-key" data-matrix="2:0">2<small>R2:C0</small></div>
+          <div class="kbd-key" data-matrix="3:0">3<small>R3:C0</small></div>
+          <div class="kbd-key" data-matrix="4:0">4<small>R4:C0</small></div>
+          <div class="kbd-key" data-matrix="5:0">5<small>R5:C0</small></div>
+          <div class="kbd-key" data-matrix="6:0">6<small>R6:C0</small></div>
+          <div class="kbd-key" data-matrix="7:0">7<small>R7:C0</small></div>
+          <div class="kbd-key" data-matrix="0:6">8<small>R0:C6</small></div>
+          <div class="kbd-key" data-matrix="1:6">9<small>R1:C6</small></div>
+          <div class="kbd-key" data-matrix="2:6">0<small>R2:C6</small></div>
+          <div class="kbd-key" data-matrix="3:6">发音<small>R3:C6</small></div>
+        </div>
+        <div class="keyboard-row k12">
+          <div class="kbd-key" data-matrix="0:1">明暗<small>R0:C1</small></div>
+          <div class="kbd-key" data-matrix="1:1">Q<small>R1:C1</small></div>
+          <div class="kbd-key" data-matrix="2:1">W<small>R2:C1</small></div>
+          <div class="kbd-key" data-matrix="3:1">E<small>R3:C1</small></div>
+          <div class="kbd-key" data-matrix="4:1">R<small>R4:C1</small></div>
+          <div class="kbd-key" data-matrix="5:1">T<small>R5:C1</small></div>
+          <div class="kbd-key" data-matrix="6:1">Y<small>R6:C1</small></div>
+          <div class="kbd-key" data-matrix="7:1">U<small>R7:C1</small></div>
+          <div class="kbd-key" data-matrix="4:6">I<small>R4:C6</small></div>
+          <div class="kbd-key" data-matrix="5:6">O<small>R5:C6</small></div>
+          <div class="kbd-key" data-matrix="6:6">P<small>R6:C6</small></div>
+          <div class="kbd-key" data-matrix="7:6">音量<small>R7:C6</small></div>
+        </div>
+        <div class="keyboard-row k11">
+          <div class="kbd-key wide" data-matrix="0:2">空格<small>R0:C2</small></div>
+          <div class="kbd-key" data-matrix="2:2">A<small>R2:C2</small></div>
+          <div class="kbd-key" data-matrix="3:2">S<small>R3:C2</small></div>
+          <div class="kbd-key" data-matrix="4:2">D<small>R4:C2</small></div>
+          <div class="kbd-key" data-matrix="5:2">F<small>R5:C2</small></div>
+          <div class="kbd-key" data-matrix="6:2">G<small>R6:C2</small></div>
+          <div class="kbd-key" data-matrix="7:2">H<small>R7:C2</small></div>
+          <div class="kbd-key" data-matrix="0:5">J<small>R0:C5</small></div>
+          <div class="kbd-key" data-matrix="1:5">K<small>R1:C5</small></div>
+          <div class="kbd-key" data-matrix="2:5">L<small>R2:C5</small></div>
+          <div class="kbd-key" data-matrix="3:5">▲<small>R3:C5</small></div>
+        </div>
+        <div class="keyboard-row k9">
+          <div class="kbd-key wide" data-key6="4">Shift<small>K6.4</small></div>
+          <div class="kbd-key" data-matrix="2:3">字体<small>R2:C3</small></div>
+          <div class="kbd-key" data-matrix="3:3">Z<small>R3:C3</small></div>
+          <div class="kbd-key" data-matrix="4:3">X<small>R4:C3</small></div>
+          <div class="kbd-key" data-matrix="5:3">C<small>R5:C3</small></div>
+          <div class="kbd-key" data-matrix="6:3">V<small>R6:C3</small></div>
+          <div class="kbd-key" data-matrix="7:3">B<small>R7:C3</small></div>
+          <div class="kbd-key" data-matrix="4:5">N<small>R4:C5</small></div>
+          <div class="kbd-key" data-matrix="5:5">M<small>R5:C5</small></div>
+          <div class="kbd-key" data-matrix="6:5">↑<small>R6:C5</small></div>
+          <div class="kbd-key" data-matrix="7:5">▼<small>R7:C5</small></div>
+        </div>
+        <div class="keyboard-row k8">
+          <div class="kbd-key" data-matrix="0:4">目录<small>R0:C4</small></div>
+          <div class="kbd-key" data-matrix="1:4">删除<small>R1:C4</small></div>
+          <div class="kbd-key" data-matrix="2:4">输入法<small>R2:C4</small></div>
+          <div class="kbd-key" data-matrix="3:4">帮助<small>R3:C4</small></div>
+          <div class="kbd-key wide" data-matrix="4:4">跳出<small>R4:C4</small></div>
+          <div class="kbd-key wide" data-matrix="5:4">输入<small>R5:C4</small></div>
+          <div class="kbd-key" data-matrix="6:4">←<small>R6:C4</small></div>
+          <div class="kbd-key" data-matrix="7:4">↓<small>R7:C4</small></div>
+          <div class="kbd-key" data-matrix="7:7">→<small>R7:C7</small></div>
+        </div>
+        </div>
       </div>
     </section>
     <aside>
       <label>
         Image
-        <input id="imagePath" value="stage/live_lcdc.bmp" spellcheck="false">
+        <input id="imagePath" value="frame.rgb" spellcheck="false">
       </label>
       <label>
         Status
@@ -220,24 +643,56 @@
       </label>
       <label>
         Refresh ms
-        <input id="refreshMs" type="number" min="100" step="100" value="500">
+        <input id="refreshMs" type="number" min="100" step="50" value="500">
       </label>
       <dl class="meter">
         <dt>State</dt>
         <dd><span id="runState" class="badge">Waiting</span></dd>
+        <dt>Mode</dt>
+        <dd id="mode">-</dd>
         <dt>PC</dt>
         <dd id="pc">-</dd>
         <dt>Cycles</dt>
         <dd id="cycles">-</dd>
         <dt>Steps</dt>
         <dd id="steps">-</dd>
+        <dt>Frame</dt>
+        <dd id="frame">-</dd>
+        <dt>Speed</dt>
+        <dd id="speed">-</dd>
+        <dt>Clock</dt>
+        <dd id="clockMetric">-</dd>
+        <dt>Key</dt>
+        <dd id="keyMetric">-</dd>
+        <dt>Profile</dt>
+        <dd id="profileMetric">-</dd>
+        <dt>Bus</dt>
+        <dd id="busMetric">-</dd>
+        <dt>Input</dt>
+        <dd id="inputMetric">-</dd>
+        <dt>Writes</dt>
+        <dd id="writes">-</dd>
+        <dt>Audio</dt>
+        <dd id="audioMetric">-</dd>
         <dt>Unknown</dt>
         <dd id="unknown">-</dd>
+        <dt>Touch</dt>
+        <dd id="touch">-</dd>
+        <dt>Cal</dt>
+        <dd id="calibration">-</dd>
         <dt>LCDC</dt>
         <dd id="lcdc">-</dd>
         <dt>VRAM</dt>
         <dd id="vram">-</dd>
       </dl>
+      <div class="keys">
+        <div>Input</div>
+        <div id="inputState" class="input-state">keys: -</div>
+      </div>
+      <div class="uart-log">
+        <div>UART GBK</div>
+        <pre id="uartText">-</pre>
+      </div>
       <div class="row">
         <button id="pauseButton" type="button">Pause</button>
         <button id="refreshButton" type="button">Refresh</button>
@@ -246,23 +701,216 @@
   </main>
   <script>
     const screen = document.getElementById("screen");
+    const app = document.getElementById("app");
     const status = document.getElementById("status");
     const imagePath = document.getElementById("imagePath");
     const statusPath = document.getElementById("statusPath");
     const refreshMs = document.getElementById("refreshMs");
+    const diagnosticsToggle = document.getElementById("diagnosticsToggle");
+    const diagnosticsPanel = document.querySelector("aside");
     const pauseButton = document.getElementById("pauseButton");
     const refreshButton = document.getElementById("refreshButton");
     const runState = document.getElementById("runState");
+    const mode = document.getElementById("mode");
     const pc = document.getElementById("pc");
     const cycles = document.getElementById("cycles");
     const steps = document.getElementById("steps");
+    const frame = document.getElementById("frame");
+    const speed = document.getElementById("speed");
+    const clockMetric = document.getElementById("clockMetric");
+    const keyMetric = document.getElementById("keyMetric");
+    const profileMetric = document.getElementById("profileMetric");
+    const busMetric = document.getElementById("busMetric");
+    const inputMetric = document.getElementById("inputMetric");
+    const writes = document.getElementById("writes");
+    const audioMetric = document.getElementById("audioMetric");
     const unknown = document.getElementById("unknown");
+    const touch = document.getElementById("touch");
+    const calibration = document.getElementById("calibration");
     const lcdc = document.getElementById("lcdc");
     const vram = document.getElementById("vram");
+    const keyNodes = Array.from(document.querySelectorAll("[data-matrix]"));
+    const key6Nodes = Array.from(document.querySelectorAll("[data-key6]"));
+    const inputState = document.getElementById("inputState");
+    const uartText = document.getElementById("uartText");
+    const screenCtx = screen.getContext("2d", { alpha: false });
+    const audioElement = new Audio();
+    audioElement.autoplay = true;
+    audioElement.preload = "auto";
 
     let paused = false;
     let timer = 0;
     let statusScript = null;
+    let inputTimer = 0;
+    let screenWidth = 240;
+    let screenHeight = 160;
+    let requestedFrame = -1;
+    let drawnFrame = -1;
+    let drawnFrameGeneration = -1;
+    let frameLoading = false;
+    let screenImageData = null;
+    let pendingFrame = null;
+    let frameDrawScheduled = false;
+    let frameSocket = null;
+    let frameSocketConnected = false;
+    let frameSocketReconnectTimer = 0;
+    let frameSocketRetryMs = 250;
+    let diagnosticsVisible = false;
+    let inputSocket = null;
+    let inputSocketConnected = false;
+    let inputSocketReconnectTimer = 0;
+    let activeInputResendTimer = 0;
+    let inputSocketRetryMs = 120;
+    let inputTransport = "http";
+    // A pointer tap can be shorter than the firmware's keyboard debounce
+    // interval. Keep an edge-triggered pulse alongside the live key state so
+    // quick mouse/touch taps behave like physical key presses by default.
+    let pulseAssistEnabled = true;
+    let keySequence = 0;
+    let inputMetricBase = "-";
+    let inputServerMetric = "-";
+    let writesMetricBase = "-";
+    let writesSocketMetric = "-";
+    let writesClientMetric = "-";
+    let audioMetricBase = "-";
+    let audioSocketMetric = "-";
+    let frameSocketLastMessageAt = 0;
+    let frameSocketLastGapMs = 0;
+    let frameSocketMaxGapMs = 0;
+    let frameSocketLateCount = 0;
+    let lastStatusRefreshAt = 0;
+    let lastMetricsRefreshAt = 0;
+    let lastUartRefreshAt = 0;
+    let lastHeaderStatusAt = 0;
+    let audioSocket = null;
+    let audioSocketConnected = false;
+    let audioSocketReconnectTimer = 0;
+    let audioSocketRetryMs = 250;
+    let audioUnlocked = false;
+    let audioContext = null;
+    let audioMediaSource = null;
+    let audioSourceBuffer = null;
+    let audioObjectUrl = "";
+    let audioPlaybackObjectUrl = "";
+    let audioUsingMediaSource = false;
+    let audioPlaybackBackend = "";
+    let audioGeneration = -1;
+    let audioKind = 0;
+    let audioQueue = [];
+    let audioDecodeChunks = [];
+    let audioDecodeTimer = 0;
+    let audioDecodeRetryCount = 0;
+    let audioChunkCount = 0;
+    let audioByteCount = 0;
+    let audioLastError = "";
+    let audioIgnoredDecodeError = "";
+    let audioDecodeSucceededForGeneration = false;
+    let audioDecodeSuccessCount = 0;
+    let audioPlayStartCount = 0;
+    let audioLastDecodedDuration = 0;
+    const activeAudioSources = new Set();
+    const browserAudioParam = (new URLSearchParams(window.location.search).get("browserAudio") || "").trim().toLowerCase();
+    const browserVs1003AudioEnabled = ["1", "true", "yes", "on"].includes(browserAudioParam);
+    // The firmware emits one WAV as a series of 512-byte C3AU chunks.  A
+    // short debounce decodes the leading chunks before the tail arrives and
+    // makes pronunciations sound clipped.  Wait for a complete quiet window
+    // so each generation is decoded and started exactly once.
+    const audioDecodeQuietMs = 2200;
+    const schedulerTickMs = 100;
+    const minMetricsRefreshMs = 250;
+    const minUartRefreshMs = 1000;
+    const pressed = new Set();
+    const activeInputs = new Map();
+    const pulseTokens = new Map();
+    const releaseTimers = new Map();
+    const keyDownAt = new Map();
+    const frameSocketLateGapMs = 25;
+    const pointerMinHoldMs = 50;
+    const keyPulseHoldMs = 220;
+    const keyPulsePersistMs = 300;
+    const activeInputResendMs = 120;
+    const keyMap = new Map([
+      ["Digit1", "1:0"],
+      ["Digit2", "2:0"],
+      ["Digit3", "3:0"],
+      ["Digit4", "4:0"],
+      ["Digit5", "5:0"],
+      ["Digit6", "6:0"],
+      ["Digit7", "7:0"],
+      ["Digit8", "0:6"],
+      ["Digit9", "1:6"],
+      ["Digit0", "2:6"],
+      ["KeyQ", "1:1"],
+      ["KeyW", "2:1"],
+      ["KeyE", "3:1"],
+      ["KeyR", "4:1"],
+      ["KeyT", "5:1"],
+      ["KeyY", "6:1"],
+      ["KeyU", "7:1"],
+      ["KeyI", "4:6"],
+      ["KeyO", "5:6"],
+      ["KeyP", "6:6"],
+      ["KeyA", "2:2"],
+      ["KeyS", "3:2"],
+      ["KeyD", "4:2"],
+      ["KeyF", "5:2"],
+      ["KeyG", "6:2"],
+      ["KeyH", "7:2"],
+      ["KeyJ", "0:5"],
+      ["KeyK", "1:5"],
+      ["KeyL", "2:5"],
+      ["KeyZ", "3:3"],
+      ["KeyX", "4:3"],
+      ["KeyC", "5:3"],
+      ["KeyV", "6:3"],
+      ["KeyB", "7:3"],
+      ["KeyN", "4:5"],
+      ["KeyM", "5:5"],
+      ["Space", "0:2"],
+      ["Enter", "5:4"],
+      ["NumpadEnter", "5:4"],
+      ["Escape", "4:4"],
+      ["Backspace", "1:4"],
+      ["Delete", "1:4"],
+      ["Insert", "2:4"],
+      ["Home", "0:4"],
+      ["End", "4:4"],
+      ["PageUp", "3:5"],
+      ["PageDown", "7:5"],
+      ["ArrowUp", "6:5"],
+      ["Numpad8", "6:5"],
+      ["ArrowDown", "7:4"],
+      ["Numpad2", "7:4"],
+      ["ArrowLeft", "6:4"],
+      ["Numpad4", "6:4"],
+      ["ArrowRight", "7:7"],
+      ["Numpad6", "7:7"],
+      ["F1", "0:7"],
+      ["F2", "0:1"],
+      ["F3", "4:7"],
+      ["F4", "1:7"],
+      ["F5", "0:4"],
+      ["F6", "3:6"],
+      ["F7", "1:7"],
+      ["F8", "2:4"],
+      ["F9", "6:5"],
+      ["F10", "0:0"],
+      ["F11", "7:6"],
+      ["F12", "2:3"],
+      ["Pause", "3:7"],
+      ["Minus", "1:7"],
+      ["Equal", "1:4"],
+      ["BracketLeft", "2:7"],
+      ["BracketRight", "7:5"],
+      ["Backquote", "0:0"],
+      ["Semicolon", "0:4"],
+      ["Quote", "3:6"],
+      ["Slash", "3:4"]
+    ]);
+    const key6Map = new Map([
+      ["ShiftLeft", "4"],
+      ["ShiftRight", "4"]
+    ]);
 
     function withTimestamp(path) {
       const separator = path.includes("?") ? "&" : "?";
@@ -271,25 +919,1123 @@
 
     function setTimer() {
       clearInterval(timer);
-      const interval = Math.max(Number(refreshMs.value) || 500, 100);
+      timer = 0;
+      if (!diagnosticsVisible) {
+        return;
+      }
       timer = setInterval(() => {
         if (!paused) {
-          refresh();
+          refresh(false);
         }
-      }, interval);
+      }, schedulerTickMs);
     }
 
-    function refresh() {
-      screen.src = withTimestamp(imagePath.value);
-      refreshStatus();
+    function refresh(force = false) {
+      if (!diagnosticsVisible && !force) {
+        return;
+      }
+      const now = performance.now();
+      const statusInterval = Math.max(Number(refreshMs.value) || 500, 100);
+      if (force || now - lastStatusRefreshAt >= statusInterval) {
+        lastStatusRefreshAt = now;
+        refreshStatus();
+      }
+      if (force || now - lastMetricsRefreshAt >= minMetricsRefreshMs) {
+        lastMetricsRefreshAt = now;
+        refreshMetrics();
+      }
+      if (force || now - lastUartRefreshAt >= minUartRefreshMs) {
+        lastUartRefreshAt = now;
+        refreshUart();
+      }
     }
 
     function setText(node, value) {
-      node.textContent = value === undefined || value === null || value === "" ? "-" : String(value);
+      const text = value === undefined || value === null || value === "" ? "-" : String(value);
+      if (node.textContent !== text) {
+        node.textContent = text;
+      }
+      if (node.tagName === "DD" || node.classList.contains("input-state")) {
+        node.title = text;
+      }
     }
 
     function formatNumber(value) {
       return Number(value || 0).toLocaleString();
+    }
+
+    function formatRate(value, suffix) {
+      const number = Number(value || 0);
+      if (!Number.isFinite(number) || number <= 0) {
+        return "-";
+      }
+      return `${number.toLocaleString(undefined, { maximumFractionDigits: 1 })}${suffix}`;
+    }
+
+    function formatDurationMs(value) {
+      const number = Number(value || 0);
+      if (!Number.isFinite(number) || number <= 0) {
+        return "-";
+      }
+      if (number >= 1000) {
+        return `${(number / 1000).toLocaleString(undefined, { maximumFractionDigits: 2 })}s`;
+      }
+      return `${number.toLocaleString(undefined, { maximumFractionDigits: 1 })}ms`;
+    }
+
+    function formatDurationUs(value) {
+      const number = Number(value || 0);
+      if (!Number.isFinite(number) || number <= 0) {
+        return "-";
+      }
+      if (number >= 1000) {
+        return formatDurationMs(number / 1000);
+      }
+      return `${number.toLocaleString(undefined, { maximumFractionDigits: 1 })}us`;
+    }
+
+    function joinMetrics(parts) {
+      return parts.filter(part => part && part !== "-").join(" / ") || "-";
+    }
+
+    function updateInputMetric() {
+      if (!diagnosticsVisible) {
+        return;
+      }
+      setText(inputMetric, joinMetrics([inputMetricBase, inputServerMetric, inputTransport]));
+    }
+
+    function updateWritesMetric() {
+      if (!diagnosticsVisible) {
+        return;
+      }
+      setText(writes, joinMetrics([writesMetricBase, writesSocketMetric, writesClientMetric]));
+    }
+
+    function updateAudioMetric() {
+      publishAudioDebug();
+      if (!diagnosticsVisible) {
+        return;
+      }
+      setText(audioMetric, joinMetrics([audioMetricBase, audioSocketMetric]));
+    }
+
+    function publishAudioDebug() {
+      const state = {
+        socketConnected: audioSocketConnected,
+        unlocked: audioUnlocked,
+        generation: audioGeneration,
+        kind: audioKind,
+        kindName: audioKindName(audioKind),
+        chunkCount: audioChunkCount,
+        byteCount: audioByteCount,
+        queueCount: audioQueue.length,
+        decodeBufferCount: audioDecodeChunks.length,
+        decodeSuccessCount: audioDecodeSuccessCount,
+        playStartCount: audioPlayStartCount,
+        lastDecodedDuration: audioLastDecodedDuration,
+        audioContextState: audioContext ? audioContext.state : "",
+        audioElementPaused: audioElement.paused,
+        audioElementReadyState: audioElement.readyState,
+        audioElementCurrentTime: Number(audioElement.currentTime.toFixed(3)),
+        usingMediaSource: audioUsingMediaSource,
+        playbackBackend: audioPlaybackBackend,
+        lastError: audioLastError,
+        ignoredDecodeError: audioIgnoredDecodeError,
+        decodeSucceededForGeneration: audioDecodeSucceededForGeneration,
+        metric: joinMetrics([audioMetricBase, audioSocketMetric]),
+      };
+      window.C33_AUDIO_DEBUG = state;
+      document.documentElement.dataset.audioDebug = JSON.stringify(state);
+    }
+
+    function resetFrameSocketClientMetric() {
+      frameSocketLastMessageAt = 0;
+      frameSocketLastGapMs = 0;
+      frameSocketMaxGapMs = 0;
+      frameSocketLateCount = 0;
+      writesClientMetric = "-";
+      updateWritesMetric();
+    }
+
+    function recordFrameSocketMessage() {
+      const now = performance.now();
+      if (frameSocketLastMessageAt > 0) {
+        frameSocketLastGapMs = now - frameSocketLastMessageAt;
+        frameSocketMaxGapMs = Math.max(frameSocketMaxGapMs, frameSocketLastGapMs);
+        if (frameSocketLastGapMs > frameSocketLateGapMs) {
+          frameSocketLateCount += 1;
+        }
+        if (diagnosticsVisible) {
+          writesClientMetric = `client gap ${formatDurationMs(frameSocketLastGapMs)} max ${formatDurationMs(frameSocketMaxGapMs)} late ${frameSocketLateCount}`;
+          updateWritesMetric();
+        }
+      }
+      frameSocketLastMessageAt = now;
+    }
+
+    function audioSocketUrl() {
+      const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+      return `${scheme}//${window.location.host}/audio.ws?browserAudio=1`;
+    }
+
+    function audioKindName(kind) {
+      switch (Number(kind || 0)) {
+        case 1:
+          return "mp3";
+        case 2:
+          return "wav";
+        case 3:
+          return "wma";
+        case 4:
+          return "midi";
+        case 5:
+          return "adpcm";
+        default:
+          return "stream";
+      }
+    }
+
+    function audioMimeForKind(kind) {
+      switch (Number(kind || 0)) {
+        case 2:
+          return "audio/wav";
+        case 1:
+          return "audio/mpeg";
+        default:
+          return "application/octet-stream";
+      }
+    }
+
+    function sniffAudioKind(bytes, fallbackKind) {
+      if (fallbackKind) {
+        return fallbackKind;
+      }
+      const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      for (let index = 0; index + 3 < view.length; index += 1) {
+        if (view[index] === 0xff && (view[index + 1] & 0xe0) === 0xe0) {
+          return 1;
+        }
+      }
+      if (view.length >= 4 && view[0] === 0x52 && view[1] === 0x49 && view[2] === 0x46 && view[3] === 0x46) {
+        return 2;
+      }
+      return fallbackKind || 0;
+    }
+
+    function audioPayloadOffset(bytes, kind) {
+      const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      if (Number(kind || 0) === 2) {
+        for (let index = 0; index + 11 < view.length; index += 1) {
+          if (
+            view[index] === 0x52 && view[index + 1] === 0x49 &&
+            view[index + 2] === 0x46 && view[index + 3] === 0x46 &&
+            view[index + 8] === 0x57 && view[index + 9] === 0x41 &&
+            view[index + 10] === 0x56 && view[index + 11] === 0x45
+          ) {
+            return index;
+          }
+        }
+      }
+      if (Number(kind || 0) === 1) {
+        for (let index = 0; index + 1 < view.length; index += 1) {
+          if (view[index] === 0xff && (view[index + 1] & 0xe0) === 0xe0) {
+            return index;
+          }
+        }
+      }
+      return 0;
+    }
+
+    function isSmallAllZeroAudioControl(bytes) {
+      const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      if (!view.length || view.length > 64) {
+        return false;
+      }
+      for (let index = 0; index < view.length; index += 1) {
+        if (view[index] !== 0) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    function normalizeWavBytes(bytes) {
+      const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      if (view.length < 44) {
+        return view;
+      }
+      if (
+        view[0] !== 0x52 || view[1] !== 0x49 || view[2] !== 0x46 || view[3] !== 0x46 ||
+        view[8] !== 0x57 || view[9] !== 0x41 || view[10] !== 0x56 || view[11] !== 0x45
+      ) {
+        return view;
+      }
+      const out = view.slice();
+      const dataView = new DataView(out.buffer, out.byteOffset, out.byteLength);
+      dataView.setUint32(4, Math.max(0, out.byteLength - 8), true);
+      for (let index = 12; index + 7 < out.length; index += 1) {
+        if (out[index] === 0x64 && out[index + 1] === 0x61 && out[index + 2] === 0x74 && out[index + 3] === 0x61) {
+          dataView.setUint32(index + 4, Math.max(0, out.byteLength - index - 8), true);
+          break;
+        }
+      }
+      return out;
+    }
+
+    function canUseMediaSource(kind) {
+      return false;
+    }
+
+    function unlockAudioPlayback() {
+      if (!browserVs1003AudioEnabled) {
+        closeAudioPipeline();
+        publishAudioDebug();
+        return;
+      }
+      audioUnlocked = true;
+      ensureAudioContext();
+      if (audioContext && audioContext.state === "suspended") {
+        audioContext.resume().catch(() => {});
+      }
+      if (audioElement.src) {
+        audioElement.play()
+          .then(() => {
+            audioPlayStartCount += 1;
+            audioLastError = "";
+            publishAudioDebug();
+          })
+          .catch(error => {
+            audioLastError = error && error.message ? error.message : "audio play blocked";
+            audioMetricBase = `${audioKindName(audioKind)} #${audioChunkCount} ${formatNumber(audioByteCount)}B ${audioLastError}`;
+            updateAudioMetric();
+          });
+      } else {
+        publishAudioDebug();
+      }
+    }
+
+    function closeAudioPipeline() {
+      clearTimeout(audioDecodeTimer);
+      audioDecodeTimer = 0;
+      for (const source of activeAudioSources) {
+        try {
+          source.stop();
+        } catch {
+        }
+      }
+      activeAudioSources.clear();
+      if (audioSourceBuffer) {
+        audioSourceBuffer.onupdateend = null;
+        audioSourceBuffer.onerror = null;
+      }
+      audioSourceBuffer = null;
+      audioQueue = [];
+      audioUsingMediaSource = false;
+      audioPlaybackBackend = "";
+      if (audioMediaSource && audioMediaSource.readyState === "open") {
+        try {
+          audioMediaSource.endOfStream();
+        } catch {
+        }
+      }
+      audioMediaSource = null;
+      if (audioObjectUrl) {
+        URL.revokeObjectURL(audioObjectUrl);
+        audioObjectUrl = "";
+      }
+      if (audioPlaybackObjectUrl) {
+        URL.revokeObjectURL(audioPlaybackObjectUrl);
+        audioPlaybackObjectUrl = "";
+      }
+      audioElement.pause();
+      audioElement.muted = true;
+      try {
+        audioElement.currentTime = 0;
+      } catch {
+      }
+      audioElement.removeAttribute("src");
+      audioElement.load();
+      if (!browserVs1003AudioEnabled && audioContext && audioContext.state === "running") {
+        audioContext.suspend().catch(() => {});
+      }
+    }
+
+    function playAudioBlob(bytes, duration) {
+      if (audioPlaybackObjectUrl) {
+        URL.revokeObjectURL(audioPlaybackObjectUrl);
+        audioPlaybackObjectUrl = "";
+      }
+      audioPlaybackObjectUrl = URL.createObjectURL(new Blob([bytes], {
+        type: audioMimeForKind(audioKind),
+      }));
+      audioElement.muted = false;
+      audioElement.volume = 1;
+      audioElement.src = audioPlaybackObjectUrl;
+      audioElement.currentTime = 0;
+      audioPlaybackBackend = "media-element";
+      const playResult = audioElement.play();
+      const markStarted = () => {
+        audioPlayStartCount += 1;
+        audioLastError = "";
+        audioLastDecodedDuration = duration || audioLastDecodedDuration;
+        audioMetricBase = `${audioKindName(audioKind)} #${audioChunkCount} ${formatNumber(audioByteCount)}B media ${duration ? duration.toFixed(3) + "s" : "play"}`;
+        updateAudioMetric();
+      };
+      if (playResult && typeof playResult.then === "function") {
+        playResult.then(markStarted).catch(error => {
+          audioLastError = error && error.message ? error.message : "audio play blocked";
+          audioMetricBase = `${audioKindName(audioKind)} #${audioChunkCount} ${formatNumber(audioByteCount)}B ${audioLastError}`;
+          updateAudioMetric();
+        });
+      } else {
+        markStarted();
+      }
+    }
+
+    function processAudioQueue() {
+      if (!audioUsingMediaSource || !audioSourceBuffer || audioSourceBuffer.updating || audioQueue.length === 0) {
+        return;
+      }
+      const chunk = audioQueue.shift();
+      try {
+        audioSourceBuffer.appendBuffer(chunk);
+      } catch (error) {
+        audioLastError = error && error.message ? error.message : "append failed";
+        audioUsingMediaSource = false;
+        audioDecodeChunks.push(new Uint8Array(chunk));
+        scheduleDecodeAudio();
+      }
+    }
+
+    function resetAudioPipeline(generation, kind) {
+      closeAudioPipeline();
+      audioGeneration = generation;
+      audioKind = kind || 0;
+      audioDecodeChunks = [];
+      audioQueue = [];
+      audioDecodeRetryCount = 0;
+      audioChunkCount = 0;
+      audioByteCount = 0;
+      audioLastError = "";
+      audioIgnoredDecodeError = "";
+      audioDecodeSucceededForGeneration = false;
+      audioLastDecodedDuration = 0;
+      if (!canUseMediaSource(audioKind)) {
+        return;
+      }
+      const mediaSourceCtor = window.MediaSource || window.ManagedMediaSource;
+      audioMediaSource = new mediaSourceCtor();
+      audioObjectUrl = URL.createObjectURL(audioMediaSource);
+      audioElement.src = audioObjectUrl;
+      audioUsingMediaSource = true;
+      audioMediaSource.addEventListener("sourceopen", () => {
+        if (!audioMediaSource || audioMediaSource.readyState !== "open") {
+          return;
+        }
+        try {
+          audioSourceBuffer = audioMediaSource.addSourceBuffer(audioMimeForKind(audioKind));
+          audioSourceBuffer.mode = "sequence";
+          audioSourceBuffer.addEventListener("updateend", processAudioQueue);
+          audioSourceBuffer.addEventListener("error", () => {
+            audioLastError = "source buffer error";
+            audioMetricBase = `${audioKindName(audioKind)} #${audioChunkCount} ${formatNumber(audioByteCount)}B ${audioLastError}`;
+            updateAudioMetric();
+          });
+          processAudioQueue();
+        } catch (error) {
+          audioLastError = error && error.message ? error.message : "source buffer unavailable";
+          audioUsingMediaSource = false;
+          scheduleDecodeAudio();
+        }
+      }, { once: true });
+      unlockAudioPlayback();
+    }
+
+    function ensureAudioContext() {
+      const audioContextCtor = window.AudioContext || window.webkitAudioContext;
+      if (!audioContext && audioContextCtor) {
+        audioContext = new audioContextCtor();
+      }
+      if (audioContext && audioUnlocked && audioContext.state === "suspended") {
+        audioContext.resume().catch(() => {});
+      }
+      return audioContext;
+    }
+
+    function scheduleDecodeAudio(delayMs = audioDecodeQuietMs) {
+      clearTimeout(audioDecodeTimer);
+      audioDecodeTimer = setTimeout(decodeBufferedAudio, delayMs);
+    }
+
+    function decodeBufferedAudio() {
+      audioDecodeTimer = 0;
+      if (!audioDecodeChunks.length) {
+        return;
+      }
+      const total = audioDecodeChunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+      let merged = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of audioDecodeChunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      audioDecodeChunks = [];
+      const payloadOffset = audioPayloadOffset(merged, audioKind);
+      if (payloadOffset > 0) {
+        merged = merged.slice(payloadOffset);
+      }
+      if (Number(audioKind || 0) === 2) {
+        merged = normalizeWavBytes(merged);
+      }
+      if (audioDecodeSucceededForGeneration && total <= 64) {
+        audioIgnoredDecodeError = `ignored ${formatNumber(total)}B tail`;
+        publishAudioDebug();
+        return;
+      }
+      const context = ensureAudioContext();
+      if (!context) {
+        playAudioBlob(merged, 0);
+        return;
+      }
+      context.decodeAudioData(merged.buffer.slice(0))
+        .then(buffer => {
+          audioDecodeSuccessCount += 1;
+          audioDecodeRetryCount = 0;
+          audioLastError = "";
+          audioIgnoredDecodeError = "";
+          audioDecodeSucceededForGeneration = true;
+          audioLastDecodedDuration = buffer.duration;
+          if (context.state === "running") {
+            const source = context.createBufferSource();
+            source.buffer = buffer;
+            source.connect(context.destination);
+            activeAudioSources.add(source);
+            source.onended = () => activeAudioSources.delete(source);
+            source.start();
+            audioPlayStartCount += 1;
+            audioPlaybackBackend = "web-audio";
+            audioMetricBase = `${audioKindName(audioKind)} #${audioChunkCount} ${formatNumber(audioByteCount)}B decoded ${buffer.duration.toFixed(3)}s`;
+            updateAudioMetric();
+          } else {
+            playAudioBlob(merged, buffer.duration);
+          }
+        })
+        .catch(error => {
+          const message = error && error.message ? error.message : "decode failed";
+          if (audioDecodeSucceededForGeneration) {
+            audioIgnoredDecodeError = message;
+            publishAudioDebug();
+            return;
+          }
+          audioLastError = message;
+          audioDecodeRetryCount += 1;
+          audioDecodeChunks = [merged, ...audioDecodeChunks];
+          audioMetricBase = `${audioKindName(audioKind)} #${audioChunkCount} ${formatNumber(audioByteCount)}B ${audioLastError}`;
+          updateAudioMetric();
+          scheduleDecodeAudio(Math.min(5000, audioDecodeQuietMs + audioDecodeRetryCount * 300));
+        });
+    }
+
+    function appendAudioChunk(generation, rawKind, buffer) {
+      const bytes = new Uint8Array(buffer);
+      if (!rawKind && bytes.byteLength <= 1) {
+        resetAudioPipeline(generation, 0);
+        audioMetricBase = `stream reset gen ${generation}`;
+        updateAudioMetric();
+        return;
+      }
+      if (!rawKind && isSmallAllZeroAudioControl(bytes)) {
+        audioIgnoredDecodeError = `ignored ${formatNumber(bytes.byteLength)}B zero control`;
+        audioMetricBase = `stream control gen ${generation}`;
+        updateAudioMetric();
+        return;
+      }
+      const kind = sniffAudioKind(bytes, rawKind);
+      if (generation !== audioGeneration || (audioKind && kind && kind !== audioKind)) {
+        resetAudioPipeline(generation, kind);
+      } else if (!audioKind && kind) {
+        audioKind = kind;
+      }
+      audioChunkCount += 1;
+      audioByteCount += bytes.byteLength;
+      audioMetricBase = `${audioKindName(kind)} #${audioChunkCount} ${formatNumber(audioByteCount)}B gen ${generation}`;
+      updateAudioMetric();
+      if (!audioKind) {
+        audioDecodeChunks.push(bytes);
+        return;
+      }
+      if (audioUsingMediaSource) {
+        audioQueue.push(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+        processAudioQueue();
+        unlockAudioPlayback();
+        return;
+      }
+      audioDecodeChunks.push(bytes);
+      scheduleDecodeAudio();
+    }
+
+    function closeAudioSocket() {
+      clearTimeout(audioSocketReconnectTimer);
+      audioSocketReconnectTimer = 0;
+      audioSocketConnected = false;
+      if (audioSocket) {
+        const socket = audioSocket;
+        audioSocket = null;
+        socket.onopen = null;
+        socket.onmessage = null;
+        socket.onerror = null;
+        socket.onclose = null;
+        socket.close();
+      }
+    }
+
+    function scheduleAudioSocketReconnect() {
+      clearTimeout(audioSocketReconnectTimer);
+      if (!("WebSocket" in window)) {
+        return;
+      }
+      audioSocketReconnectTimer = setTimeout(() => {
+        audioSocketReconnectTimer = 0;
+        ensureAudioSocket();
+      }, audioSocketRetryMs);
+      audioSocketRetryMs = Math.min(audioSocketRetryMs * 2, 4000);
+    }
+
+    function ensureAudioSocket() {
+      if (!browserVs1003AudioEnabled) {
+        closeAudioSocket();
+        closeAudioPipeline();
+        audioSocketMetric = "host audio";
+        updateAudioMetric();
+        return false;
+      }
+      if (!("WebSocket" in window)) {
+        audioSocketMetric = "audio ws unavailable";
+        updateAudioMetric();
+        return false;
+      }
+      if (audioSocket && (
+        audioSocket.readyState === WebSocket.OPEN ||
+        audioSocket.readyState === WebSocket.CONNECTING
+      )) {
+        return audioSocket.readyState === WebSocket.OPEN;
+      }
+      const socket = new WebSocket(audioSocketUrl());
+      audioSocket = socket;
+      socket.binaryType = "arraybuffer";
+      socket.onopen = () => {
+        if (audioSocket !== socket) {
+          return;
+        }
+        audioSocketConnected = true;
+        audioSocketRetryMs = 250;
+        audioSocketMetric = "ws";
+        updateAudioMetric();
+      };
+      socket.onmessage = event => {
+        if (!(event.data instanceof ArrayBuffer) || event.data.byteLength < 16) {
+          return;
+        }
+        const view = new DataView(event.data);
+        const generationLow = view.getUint32(0, true);
+        const generationHigh = view.getUint32(4, true);
+        const generation = generationHigh * 4294967296 + generationLow;
+        const kind = view.getUint32(8, true);
+        const payloadLength = view.getUint32(12, true);
+        if (payloadLength === 0 || event.data.byteLength < 16 + payloadLength) {
+          return;
+        }
+        appendAudioChunk(generation, kind, event.data.slice(16, 16 + payloadLength));
+      };
+      socket.onerror = () => {
+        audioSocketMetric = "ws error";
+        updateAudioMetric();
+      };
+      socket.onclose = () => {
+        if (audioSocket !== socket) {
+          return;
+        }
+        audioSocket = null;
+        audioSocketConnected = false;
+        audioSocketMetric = "ws closed";
+        updateAudioMetric();
+        scheduleAudioSocketReconnect();
+      };
+      return false;
+    }
+
+    function setDiagnosticsVisible(visible) {
+      diagnosticsVisible = Boolean(visible);
+      document.body.classList.toggle("show-diagnostics", diagnosticsVisible);
+      diagnosticsToggle.setAttribute("aria-pressed", diagnosticsVisible ? "true" : "false");
+      diagnosticsToggle.textContent = diagnosticsVisible ? "Hide Diagnostics" : "Diagnostics";
+      setTimer();
+      if (diagnosticsVisible) {
+        updateInputMetric();
+        updateWritesMetric();
+        refresh(true);
+      }
+    }
+
+    function layoutRect(node) {
+      if (!node) {
+        return null;
+      }
+      const rect = node.getBoundingClientRect();
+      return {
+        left: Math.round(rect.left * 100) / 100,
+        top: Math.round(rect.top * 100) / 100,
+        right: Math.round(rect.right * 100) / 100,
+        bottom: Math.round(rect.bottom * 100) / 100,
+        width: Math.round(rect.width * 100) / 100,
+        height: Math.round(rect.height * 100) / 100,
+        scrollWidth: node.scrollWidth || 0,
+        scrollHeight: node.scrollHeight || 0,
+        clientWidth: node.clientWidth || 0,
+        clientHeight: node.clientHeight || 0
+      };
+    }
+
+    function collectLayoutSnapshot() {
+      const viewportRect = layoutRect(document.querySelector(".viewport"));
+      const screenZoneRect = layoutRect(document.querySelector(".screen-zone"));
+      const screenWrapRect = layoutRect(document.querySelector(".screen-wrap"));
+      const keyboardZoneRect = layoutRect(document.querySelector(".keyboard-zone"));
+      const keyboardPanelRect = layoutRect(document.querySelector(".keyboard-panel"));
+      const diagnosticsRect = layoutRect(diagnosticsPanel);
+      const keyboardStyle = getComputedStyle(document.querySelector(".keyboard-zone"));
+      const diagnosticsStyle = getComputedStyle(diagnosticsPanel);
+      const diagnosticsShown = diagnosticsStyle.display !== "none";
+      const epsilon = 1;
+      const sideBySideDiagnostics = diagnosticsShown && diagnosticsRect && viewportRect &&
+        diagnosticsRect.left >= viewportRect.right - epsilon;
+      const stackedDiagnostics = diagnosticsShown && diagnosticsRect && viewportRect &&
+        diagnosticsRect.top >= viewportRect.bottom - epsilon;
+      const keyboardOverflow = keyboardZoneRect && keyboardPanelRect &&
+        keyboardPanelRect.height > keyboardZoneRect.height + epsilon;
+      const keyboardCanScroll = keyboardZoneRect &&
+        keyboardStyle.overflowY !== "visible" &&
+        keyboardZoneRect.scrollHeight >= keyboardZoneRect.clientHeight;
+      return {
+        viewport: {
+          width: window.innerWidth,
+          height: window.innerHeight,
+          devicePixelRatio: window.devicePixelRatio || 1
+        },
+        diagnosticsShown,
+        rects: {
+          viewport: viewportRect,
+          screenZone: screenZoneRect,
+          screenWrap: screenWrapRect,
+          keyboardZone: keyboardZoneRect,
+          keyboardPanel: keyboardPanelRect,
+          diagnostics: diagnosticsRect
+        },
+        assertions: {
+          screenBeforeKeyboard: Boolean(screenZoneRect && keyboardZoneRect &&
+            screenZoneRect.bottom <= keyboardZoneRect.top + epsilon),
+          screenWrapInsideScreenZone: Boolean(screenWrapRect && screenZoneRect &&
+            screenWrapRect.left >= screenZoneRect.left - epsilon &&
+            screenWrapRect.top >= screenZoneRect.top - epsilon &&
+            screenWrapRect.right <= screenZoneRect.right + epsilon &&
+            screenWrapRect.bottom <= screenZoneRect.bottom + epsilon),
+          keyboardPanelStartsInsideZone: Boolean(keyboardPanelRect && keyboardZoneRect &&
+            keyboardPanelRect.left >= keyboardZoneRect.left - epsilon &&
+            keyboardPanelRect.top >= keyboardZoneRect.top - epsilon &&
+            keyboardPanelRect.right <= keyboardZoneRect.right + epsilon),
+          keyboardScrollsWhenOverflowing: Boolean(!keyboardOverflow || keyboardCanScroll),
+          diagnosticsSeparated: Boolean(!diagnosticsShown || sideBySideDiagnostics || stackedDiagnostics),
+          bodyDoesNotScroll: Boolean(
+            getComputedStyle(document.body).overflow === "hidden" &&
+            document.documentElement.scrollTop === 0 &&
+            document.body.scrollTop === 0
+          )
+        }
+      };
+    }
+
+    window.DREAM9288T_PREVIEW_LAYOUT_SNAPSHOT = collectLayoutSnapshot;
+
+    function applyScreenSize(width, height) {
+      if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+        return;
+      }
+      const nextWidth = Math.round(width);
+      const nextHeight = Math.round(height);
+      const resized = screen.width !== nextWidth || screen.height !== nextHeight;
+      screenWidth = nextWidth;
+      screenHeight = nextHeight;
+      if (resized) {
+        screen.width = nextWidth;
+        screen.height = nextHeight;
+        screenImageData = null;
+        screen.parentElement.style.aspectRatio = `${nextWidth} / ${nextHeight}`;
+      }
+      screenCtx.imageSmoothingEnabled = false;
+    }
+
+    function updateHeaderStatus(text, force = false) {
+      const now = performance.now();
+      if (!force && now - lastHeaderStatusAt < 1000) {
+        return;
+      }
+      lastHeaderStatusAt = now;
+      setText(status, text);
+    }
+
+    function finishFrame(nextFrame, source = "http", generation = null) {
+      drawnFrame = nextFrame;
+      if (Number.isFinite(generation)) {
+        drawnFrameGeneration = generation;
+      }
+      frameLoading = false;
+      updateHeaderStatus(source === "ws" ? "Ready ws" : `Ready ${source}`);
+    }
+
+    function failFrame() {
+      requestedFrame = -1;
+      frameLoading = false;
+      updateHeaderStatus("Waiting", true);
+    }
+
+    function frameIsOlderThan(aGeneration, aFrame, bGeneration, bFrame) {
+      if (!Number.isFinite(aFrame) || !Number.isFinite(bFrame)) {
+        return false;
+      }
+      if (!Number.isFinite(aGeneration) || !Number.isFinite(bGeneration)) {
+        return aFrame < bFrame;
+      }
+      if (aGeneration !== bGeneration) {
+        return aGeneration < bGeneration;
+      }
+      return aFrame < bFrame;
+    }
+
+    function shouldDropFrame(nextFrame, generation) {
+      if (!Number.isFinite(nextFrame)) {
+        return false;
+      }
+      const nextGeneration = Number.isFinite(generation) ? generation : drawnFrameGeneration;
+      if (
+        Number.isFinite(drawnFrame) &&
+        Number.isFinite(drawnFrameGeneration) &&
+        Number.isFinite(nextGeneration) &&
+        nextGeneration === drawnFrameGeneration &&
+        nextFrame === drawnFrame
+      ) {
+        return true;
+      }
+      if (frameIsOlderThan(nextGeneration, nextFrame, drawnFrameGeneration, drawnFrame)) {
+        return true;
+      }
+      if (
+        pendingFrame &&
+        frameIsOlderThan(nextGeneration, nextFrame, pendingFrame.generation, pendingFrame.nextFrame)
+      ) {
+        return true;
+      }
+      return false;
+    }
+
+    function drawRgbFrame(buffer, width, height, nextFrame, source = "raw", payloadOffset = 0, payloadLength = 0, generation = null) {
+      if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+        throw new Error("bad raw frame size");
+      }
+      const expectedLength = width * height * 3;
+      const availableLength = payloadLength || expectedLength;
+      if (
+        payloadOffset < 0 ||
+        availableLength < expectedLength ||
+        payloadOffset + expectedLength > buffer.byteLength
+      ) {
+        throw new Error("short raw frame");
+      }
+      const rgb = new Uint8Array(buffer, payloadOffset, expectedLength);
+      applyScreenSize(width, height);
+      if (!screenImageData || screenImageData.width !== width || screenImageData.height !== height) {
+        screenImageData = screenCtx.createImageData(width, height);
+      }
+      const imageData = screenImageData;
+      const data = imageData.data;
+      for (let src = 0, dst = 0; src < width * height * 3; src += 3, dst += 4) {
+        data[dst] = rgb[src];
+        data[dst + 1] = rgb[src + 1];
+        data[dst + 2] = rgb[src + 2];
+        data[dst + 3] = 255;
+      }
+      screenCtx.putImageData(imageData, 0, 0);
+      finishFrame(nextFrame, source, generation);
+    }
+
+    function queueRgbFrame(buffer, width, height, nextFrame, source = "raw", payloadOffset = 0, payloadLength = 0, generation = null) {
+      if (shouldDropFrame(nextFrame, generation)) {
+        return;
+      }
+      pendingFrame = { buffer, width, height, nextFrame, source, payloadOffset, payloadLength, generation };
+      if (frameDrawScheduled) {
+        return;
+      }
+      frameDrawScheduled = true;
+      requestAnimationFrame(() => {
+        frameDrawScheduled = false;
+        const frameToDraw = pendingFrame;
+        pendingFrame = null;
+        if (!frameToDraw || paused) {
+          return;
+        }
+        drawRgbFrame(
+          frameToDraw.buffer,
+          frameToDraw.width,
+          frameToDraw.height,
+          frameToDraw.nextFrame,
+          frameToDraw.source,
+          frameToDraw.payloadOffset,
+          frameToDraw.payloadLength,
+          frameToDraw.generation
+        );
+      });
+    }
+
+    function frameSocketUrl() {
+      const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+      return `${scheme}//${window.location.host}/frame.ws`;
+    }
+
+    function rawFramePathSelected() {
+      const path = (imagePath.value || "").trim() || "frame.rgb";
+      return path.endsWith(".rgb") || path.endsWith(".raw");
+    }
+
+    function closeFrameSocket() {
+      clearTimeout(frameSocketReconnectTimer);
+      frameSocketReconnectTimer = 0;
+      frameSocketConnected = false;
+      if (frameSocket) {
+        const socket = frameSocket;
+        frameSocket = null;
+        try {
+          socket.close();
+        } catch {
+        }
+      }
+    }
+
+    function scheduleFrameSocketReconnect() {
+      clearTimeout(frameSocketReconnectTimer);
+      if (!rawFramePathSelected() || !("WebSocket" in window)) {
+        return;
+      }
+      frameSocketReconnectTimer = setTimeout(() => {
+        frameSocketReconnectTimer = 0;
+        ensureFrameSocket();
+      }, frameSocketRetryMs);
+      frameSocketRetryMs = Math.min(frameSocketRetryMs * 2, 4000);
+    }
+
+    function ensureFrameSocket() {
+      if (!rawFramePathSelected() || !("WebSocket" in window)) {
+        closeFrameSocket();
+        return;
+      }
+      if (frameSocket && (
+        frameSocket.readyState === WebSocket.OPEN ||
+        frameSocket.readyState === WebSocket.CONNECTING
+      )) {
+        return;
+      }
+      closeFrameSocket();
+      const socket = new WebSocket(frameSocketUrl());
+      frameSocket = socket;
+      socket.binaryType = "arraybuffer";
+      socket.onopen = () => {
+        if (frameSocket !== socket) {
+          return;
+        }
+        frameSocketConnected = true;
+        frameSocketRetryMs = 250;
+        resetFrameSocketClientMetric();
+        updateHeaderStatus("Ready ws", true);
+      };
+      socket.onmessage = event => {
+        if (paused || !(event.data instanceof ArrayBuffer) || event.data.byteLength < 20) {
+          return;
+        }
+        const view = new DataView(event.data);
+        const width = view.getUint16(0, true);
+        const height = view.getUint16(2, true);
+        const frameLow = view.getUint32(4, true);
+        const frameHigh = view.getUint32(8, true);
+        const generation = view.getUint32(12, true);
+        const payloadLength = view.getUint32(16, true);
+        if (payloadLength + 20 > event.data.byteLength) {
+          return;
+        }
+        const frameNumber = frameHigh * 4294967296 + frameLow;
+        recordFrameSocketMessage();
+        queueRgbFrame(event.data, width, height, frameNumber, "ws", 20, payloadLength, generation);
+      };
+      socket.onerror = () => {
+        try {
+          socket.close();
+        } catch {
+        }
+      };
+      socket.onclose = () => {
+        if (frameSocket !== socket) {
+          return;
+        }
+        frameSocket = null;
+        frameSocketConnected = false;
+        updateHeaderStatus("Frame reconnect", true);
+        scheduleFrameSocketReconnect();
+      };
+    }
+
+    function inputSocketUrl() {
+      const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+      return `${scheme}//${window.location.host}/input.ws`;
+    }
+
+    function closeInputSocket() {
+      clearTimeout(inputSocketReconnectTimer);
+      inputSocketReconnectTimer = 0;
+      inputSocketConnected = false;
+      if (inputSocket) {
+        const socket = inputSocket;
+        inputSocket = null;
+        try {
+          socket.close();
+        } catch {
+        }
+      }
+    }
+
+    function scheduleInputSocketReconnect() {
+      clearTimeout(inputSocketReconnectTimer);
+      if (!("WebSocket" in window)) {
+        return;
+      }
+      inputSocketReconnectTimer = setTimeout(() => {
+        inputSocketReconnectTimer = 0;
+        ensureInputSocket();
+      }, inputSocketRetryMs);
+      inputSocketRetryMs = Math.min(inputSocketRetryMs * 2, 2000);
+    }
+
+    function ensureInputSocket() {
+      if (!("WebSocket" in window)) {
+        inputTransport = "http";
+        updateInputMetric();
+        return false;
+      }
+      if (inputSocket && (
+        inputSocket.readyState === WebSocket.OPEN ||
+        inputSocket.readyState === WebSocket.CONNECTING
+      )) {
+        return inputSocket.readyState === WebSocket.OPEN;
+      }
+      closeInputSocket();
+      const socket = new WebSocket(inputSocketUrl());
+      inputSocket = socket;
+      inputTransport = "http->ws";
+      updateInputMetric();
+      socket.onopen = () => {
+        if (inputSocket !== socket) {
+          return;
+        }
+        inputSocketConnected = true;
+        inputSocketRetryMs = 120;
+        inputTransport = "ws";
+        updateInputMetric();
+        updateHeaderStatus("Input ws", true);
+        if (inputBody()) {
+          sendInput(true);
+        }
+      };
+      socket.onerror = () => {
+        try {
+          socket.close();
+        } catch {
+        }
+      };
+      socket.onclose = () => {
+        if (inputSocket !== socket) {
+          return;
+        }
+        inputSocket = null;
+        inputSocketConnected = false;
+        inputTransport = "http";
+        updateInputMetric();
+        updateHeaderStatus("Input http", true);
+        scheduleInputSocketReconnect();
+      };
+      return false;
+    }
+
+    function sendInputSocket(body, clientUs) {
+      ensureInputSocket();
+      if (!inputSocket || inputSocket.readyState !== WebSocket.OPEN) {
+        return false;
+      }
+      try {
+        inputSocket.send(JSON.stringify({ clientUs, body, releaseOnClose: true }));
+        inputTransport = "ws";
+        updateInputMetric();
+        return true;
+      } catch {
+        closeInputSocket();
+        inputTransport = "http";
+        updateInputMetric();
+        scheduleInputSocketReconnect();
+        return false;
+      }
+    }
+
+    function requestImageFrame(nextFrame, path) {
+      const image = new Image();
+      image.onload = () => {
+        applyScreenSize(image.naturalWidth, image.naturalHeight);
+        screenCtx.imageSmoothingEnabled = false;
+        screenCtx.drawImage(image, 0, 0, screenWidth, screenHeight);
+        finishFrame(nextFrame, "img");
+      };
+      image.onerror = failFrame;
+      image.src = withTimestamp(path);
+    }
+
+    function requestFrame(frameCount) {
+      const nextFrame = Number.isFinite(frameCount) ? frameCount : Date.now();
+      if (frameLoading || nextFrame === drawnFrame || nextFrame === requestedFrame) {
+        return;
+      }
+      requestedFrame = nextFrame;
+      frameLoading = true;
+      const path = (imagePath.value || "").trim() || "frame.rgb";
+      ensureFrameSocket();
+      if ((path.endsWith(".rgb") || path.endsWith(".raw")) && frameSocketConnected) {
+        frameLoading = false;
+        return;
+      }
+      if (path.endsWith(".rgb") || path.endsWith(".raw")) {
+        fetch(withTimestamp(path), { cache: "no-store" })
+          .then(response => {
+            if (!response.ok) {
+              throw new Error(`raw frame ${response.status}`);
+            }
+            const width = Number(response.headers.get("X-Dream-Frame-Width"));
+            const height = Number(response.headers.get("X-Dream-Frame-Height"));
+            const frameNumber = Number(response.headers.get("X-Dream-Frame-Number"));
+            const generation = Number(response.headers.get("X-Dream-Frame-Generation"));
+            return response.arrayBuffer().then(buffer => ({ buffer, width, height, frameNumber, generation }));
+          })
+          .then(({ buffer, width, height, frameNumber, generation }) => {
+            queueRgbFrame(buffer, width, height, frameNumber, "http", 0, 0, generation);
+          })
+          .catch(() => requestImageFrame(nextFrame, "frame.bmp"));
+        return;
+      }
+      requestImageFrame(nextFrame, path);
     }
 
     function applyStatus(data) {
@@ -301,8 +2047,76 @@
       setText(pc, data.pc);
       setText(cycles, formatNumber(data.cycles));
       setText(steps, formatNumber(data.executedSteps));
+      if (data.frame) {
+        const phase = Number(data.frame.phaseCycles || 0);
+        const frameCycles = Number(data.frame.frameCycles || 0);
+        setText(frame, `${formatNumber(data.frame.count)} ${frameCycles ? Math.round(phase * 100 / frameCycles) : 0}%`);
+        requestFrame(Number(data.frame.count));
+      } else {
+        setText(frame, "-");
+        requestFrame(Number.NaN);
+      }
+      if (data.metrics) {
+        setText(mode, data.metrics.mode);
+        setText(speed, `${formatRate(data.metrics.cyclesPerSec, " cyc/s")} / ${formatRate(data.metrics.lcdcFramesPerSec, " fps")}`);
+        const periph = formatRate(data.metrics.peripheralCyclesPerSec, " periph cyc/s");
+        const scale = Number(data.metrics.peripheralTimeScale || 0);
+        const scaleText = Number.isFinite(scale) && scale > 0
+          ? `${scale.toLocaleString(undefined, { maximumFractionDigits: 3 })}x`
+          : "-";
+        const realtime = data.metrics.peripheralRealtimeEnabled ? " realtime" : "";
+        setText(clockMetric, `${periph} / ${scaleText}${realtime}`);
+        if (data.keyState) {
+          const scanRate = formatRate(data.metrics.lastActiveKeyScanWritesPerSec || data.metrics.keyScanWritesPerSec, " scan/s");
+          const sampleRate = formatRate(data.metrics.lastActiveKeySampleReadsPerSec || data.metrics.keySampleReadsPerSec, " sample/s");
+          const maxSampleRate = formatRate(data.metrics.maxKeySampleReadsPerSec, " sample/s max");
+          setText(
+            keyMetric,
+            `${scanRate} / ${sampleRate} ${maxSampleRate} #${data.keyState.scanWrites || 0}/${data.keyState.sampleReads || 0} last ${data.keyState.lastScanWrite || "-"}/${data.keyState.lastSampleRead || "-"}`
+          );
+        }
+        setText(
+          profileMetric,
+          `cpu ${formatDurationUs(data.metrics.avgCpuStepUs)} periph ${formatDurationUs(data.metrics.avgPeripheralAdvanceUs)} input ${formatDurationUs(data.metrics.avgLiveInputApplyUs)}`
+        );
+        setText(
+          busMetric,
+          `${formatRate(data.metrics.busAccessesPerSec, " access/s")} fetch ${formatRate(data.metrics.busFetchesPerSec, "/s")} read ${formatRate(data.metrics.busReadsPerSec, "/s")} write ${formatRate(data.metrics.busWritesPerSec, "/s")} sdram ${formatRate(data.metrics.busSdramAccessesPerSec, "/s")} io ${formatRate(data.metrics.busIoAccessesPerSec, "/s")} vram ${formatRate(data.metrics.busVramAccessesPerSec, "/s")}`
+        );
+        const stdinText = data.metrics.liveInputStdinEnabled
+          ? `stdin ${data.metrics.liveInputStdinPollIntervalSteps} steps queue ${formatDurationMs((data.metrics.lastInputQueueUs || 0) / 1000)} browser ${formatDurationMs((data.metrics.lastInputBrowserToMatrixUs || 0) / 1000)}`
+          : `poll ${data.metrics.liveInputIntervalSteps} steps worst ${formatDurationMs(data.metrics.inputPollWorstCaseMs)}`;
+        inputMetricBase = stdinText;
+        updateInputMetric();
+        const pacing = data.metrics.liveOutputWallPacingEnabled
+          ? ` pace ${data.metrics.liveOutputMinIntervalMs}ms skip ${data.metrics.liveOutputSkipCount || 0}`
+          : "";
+        writesMetricBase = `raw ${data.metrics.lastRawFrameWriteUs || 0}us max ${data.metrics.maxRawFrameWriteUs || 0}us bmp ${data.metrics.lastBmpWriteUs || 0}us status ${data.metrics.lastStatusWriteUs || 0}us${pacing}`;
+        updateWritesMetric();
+        const accepted = data.metrics.vs1003SdiAccepted || 0;
+        const dropped = data.metrics.vs1003SdiDropped || 0;
+        const audioBytes = data.metrics.vs1003AudioBytes || 0;
+        const pending = data.metrics.vs1003AudioPending || 0;
+        const spiWrites = data.metrics.vs1003SpiDataWrites || 0;
+        const sciWrites = data.metrics.vs1003SciWrites || 0;
+        const sciReads = data.metrics.vs1003SciReads || 0;
+        const dreqReads = data.metrics.vs1003DreqReads || 0;
+        const lastPc = data.metrics.lastVs1003AccessPc || "-";
+        const lastPort = data.metrics.lastVs1003Port || "-";
+        audioMetricBase = `sdi ${formatNumber(accepted)} drop ${formatNumber(dropped)} spi ${formatNumber(spiWrites)} sci ${formatNumber(sciWrites)}/${formatNumber(sciReads)} dreq ${formatNumber(dreqReads)} out ${formatNumber(audioBytes)}B pend ${formatNumber(pending)} kind ${audioKindName(data.metrics.vs1003StreamKind)} pc ${lastPc} port ${lastPort}`;
+        updateAudioMetric();
+      }
       setText(unknown, formatNumber(data.unknownAccesses));
+      if (data.touch) {
+        const serial = data.touchSerial
+          ? ` serial=${data.touchSerial.lastCommand}/${data.touchSerial.lastSample} bits=${data.touchSerial.commandBits}/${data.touchSerial.outputBits}`
+          : "";
+        setText(touch, `status=${data.touch.status} adc=${data.touch.adcX},${data.touch.adcY} log=${data.touch.logX},${data.touch.logY}${serial}`);
+        const target = data.touch.targetX || data.touch.targetY ? ` (${data.touch.targetX},${data.touch.targetY})` : "";
+        setText(calibration, `${data.touch.calibrationHint || "-"}${target}`);
+      }
       if (data.lcdc) {
+        applyScreenSize(Number(data.lcdc.width), Number(data.lcdc.height));
         setText(lcdc, `${data.lcdc.width}x${data.lcdc.height} ${data.lcdc.bpp}bpp mode0=${data.lcdc.mode0} mode1=${data.lcdc.mode1}`);
         setText(vram, `${data.lcdc.source} + ${data.lcdc.sourceOffset}`);
       }
@@ -322,32 +2136,488 @@
       document.head.appendChild(statusScript);
     }
 
-    screen.addEventListener("load", () => {
-      if (screen.naturalWidth > 0 && screen.naturalHeight > 0) {
-        screen.parentElement.style.aspectRatio = `${screen.naturalWidth} / ${screen.naturalHeight}`;
-      }
-      status.textContent = `Updated ${new Date().toLocaleTimeString()}`;
-    });
+    function refreshMetrics() {
+      fetch(withTimestamp("metrics"), { cache: "no-store" })
+        .then(response => response.ok ? response.json() : null)
+        .then(data => {
+          if (!data) {
+            return;
+          }
+          if (data.mode) {
+            setText(mode, data.mode);
+          }
+          if (data.input) {
+            const age = data.input.lastAgeMs === null || data.input.lastAgeMs === undefined
+              ? "-"
+              : formatDurationMs(data.input.lastAgeMs);
+            const stdin = data.input.stdinWriteCount === undefined ? "" : ` stdin #${data.input.stdinWriteCount}`;
+            const ws = data.input.webSocket
+              ? ` ws #${data.input.webSocket.receiveCount || 0} c${data.input.webSocket.clients || 0}`
+              : "";
+            const error = data.input.stdinError ? ` err ${data.input.stdinError}` : "";
+            inputServerMetric = `http #${data.input.eventCount}${stdin}${ws} age ${age}${error}`;
+            updateInputMetric();
+          }
+          if (data.frame && data.frame.raw && data.frame.raw.webSocket) {
+            const ws = data.frame.raw.webSocket;
+            const error = ws.lastError ? ` err ${ws.lastError}` : "";
+            const skipped = ws.skipCount ? ` skip ${ws.skipCount}` : "";
+            const lastFrame = ws.lastFrame ? ` f${ws.lastFrame}` : "";
+            const receiveGap = data.frame.raw.lastReceiveGapUs
+              ? ` rx ${formatDurationUs(data.frame.raw.lastReceiveGapUs)} max ${formatDurationUs(data.frame.raw.maxReceiveGapUs)} late ${data.frame.raw.lateReceiveCount || 0}`
+              : "";
+            const sendGap = ws.lastSendGapUs
+              ? ` tx ${formatDurationUs(ws.lastSendGapUs)} max ${formatDurationUs(ws.maxSendGapUs)} late ${ws.lateSendCount || 0}`
+              : "";
+            writesSocketMetric = `ws #${ws.sendCount || 0} c${ws.clients || 0}${skipped}${lastFrame}${receiveGap}${sendGap}${error}`;
+            updateWritesMetric();
+          }
+          if (data.audio && data.audio.webSocket) {
+            const ws = data.audio.webSocket;
+            const error = ws.lastError ? ` err ${ws.lastError}` : "";
+            const skipped = ws.skipCount ? ` skip ${ws.skipCount}` : "";
+            const last = ws.lastBytes ? ` last ${formatNumber(ws.lastBytes)}B` : "";
+            audioSocketMetric = `ws #${ws.sendCount || 0} c${ws.clients || 0}${last}${skipped}${error}`;
+            updateAudioMetric();
+          }
+        })
+        .catch(() => {});
+    }
 
-    screen.addEventListener("error", () => {
-      status.textContent = "Waiting";
-    });
+    function decodeEscapedGbk(text) {
+      const bytes = [];
+      for (let i = 0; i < text.length; i += 1) {
+        if (text[i] === "\\" && text[i + 1] === "x" && i + 3 < text.length) {
+          const value = Number.parseInt(text.slice(i + 2, i + 4), 16);
+          if (Number.isFinite(value)) {
+            bytes.push(value & 0xff);
+            i += 3;
+            continue;
+          }
+        }
+        const code = text.charCodeAt(i);
+        bytes.push(code <= 0xff ? code : 0x3f);
+      }
+      try {
+        return new TextDecoder("gb18030").decode(new Uint8Array(bytes));
+      } catch {
+        return new TextDecoder("utf-8").decode(new Uint8Array(bytes));
+      }
+    }
+
+    function refreshUart() {
+      fetch(withTimestamp("stage/uart.log"), { cache: "no-store" })
+        .then(response => response.ok ? response.text() : "")
+        .then(text => {
+          const decoded = decodeEscapedGbk(text);
+          const lines = decoded.trimEnd().split(/\r?\n/);
+          uartText.textContent = lines.slice(-12).join("\n") || "-";
+          uartText.scrollTop = uartText.scrollHeight;
+        })
+        .catch(() => {
+          uartText.textContent = "-";
+        });
+    }
+
+    function matrixText() {
+      return Array.from(pressed).sort().join(" ");
+    }
+
+    function isMatrixToken(token) {
+      return /^[0-7]:[0-7]$/.test(token);
+    }
+
+    function key6Token(bit) {
+      return `key6:${bit}`;
+    }
+
+    function syncPressedFromSources() {
+      const before = matrixText();
+      pressed.clear();
+      for (const matrix of activeInputs.values()) {
+        pressed.add(matrix);
+      }
+      return matrixText() !== before;
+    }
+
+    function clearReleaseTimer(source) {
+      const timerId = releaseTimers.get(source);
+      if (timerId) {
+        clearTimeout(timerId);
+      }
+      releaseTimers.delete(source);
+    }
+
+    function updateKeyUi() {
+      for (const node of keyNodes) {
+        node.classList.toggle("down", pressed.has(node.dataset.matrix));
+      }
+      for (const node of key6Nodes) {
+        node.classList.toggle("down", pressed.has(key6Token(node.dataset.key6)));
+      }
+      inputState.textContent = `keys: ${matrixText() || "-"}`;
+    }
+
+    function keyPulseToken(matrix, holdMs = keyPulseHoldMs) {
+      const [row, column] = matrix.split(":");
+      keySequence += 1;
+      return `key:${keySequence}:${row}:${column}:${holdMs}`;
+    }
+
+    function queueKeyPulse(matrix) {
+      const token = keyPulseToken(matrix);
+      clearTimeout(pulseTokens.get(token));
+      pulseTokens.set(token, setTimeout(() => {
+        pulseTokens.delete(token);
+        sendInput(true);
+      }, keyPulsePersistMs));
+      return token;
+    }
+
+    function inputBody() {
+      const parts = pulseAssistEnabled ? Array.from(pulseTokens.keys()) : [];
+      const keys = matrixText();
+      if (keys) {
+        parts.push(keys);
+      }
+      return parts.join(" ");
+    }
+
+    function inputClientUs() {
+      if (performance && Number.isFinite(performance.timeOrigin)) {
+        return Math.round((performance.timeOrigin + performance.now()) * 1000);
+      }
+      return Date.now() * 1000;
+    }
+
+    function sendInputHttp(body, clientUs, keepalive = true) {
+      inputTransport = "http";
+      updateInputMetric();
+      fetch("/input", {
+        method: "POST",
+        headers: {
+          "Content-Type": "text/plain",
+          "X-Dream-Input-Client-Us": String(clientUs)
+        },
+        body,
+        keepalive
+      }).catch(() => {});
+    }
+
+    function sendReleaseBeacon() {
+      const body = "";
+      if ("sendBeacon" in navigator) {
+        try {
+          const blob = new Blob([body], { type: "text/plain" });
+          if (navigator.sendBeacon("/input", blob)) {
+            inputTransport = "beacon";
+            updateInputMetric();
+            return true;
+          }
+        } catch {
+        }
+      }
+      sendInputHttp(body, inputClientUs(), true);
+      return false;
+    }
+
+    function clearActiveInputResend() {
+      if (activeInputResendTimer) {
+        clearTimeout(activeInputResendTimer);
+        activeInputResendTimer = 0;
+      }
+    }
+
+    function scheduleActiveInputResend() {
+      clearActiveInputResend();
+      activeInputResendTimer = setTimeout(() => {
+        activeInputResendTimer = 0;
+        if (inputBody()) {
+          sendInput(true);
+        }
+      }, activeInputResendMs);
+    }
+
+    function sendInput(immediate = false) {
+      clearTimeout(inputTimer);
+      const write = () => {
+        const body = inputBody();
+        const clientUs = inputClientUs();
+        if (sendInputSocket(body, clientUs)) {
+          if (body) {
+            scheduleActiveInputResend();
+          } else {
+            clearActiveInputResend();
+          }
+          return;
+        }
+        sendInputHttp(body, clientUs, true);
+        if (body) {
+          scheduleActiveInputResend();
+        } else {
+          clearActiveInputResend();
+        }
+      };
+      if (immediate) {
+        write();
+      } else {
+        inputTimer = setTimeout(write, 12);
+      }
+    }
+
+    function isEditableTarget(target) {
+      if (!target || target === document.body || target === app) {
+        return false;
+      }
+      if (target.isContentEditable) {
+        return true;
+      }
+      const tagName = target.tagName ? target.tagName.toLowerCase() : "";
+      return tagName === "input" || tagName === "textarea" || tagName === "select";
+    }
+
+    function pressInputSource(source, matrix) {
+      clearReleaseTimer(source);
+      if (activeInputs.get(source) === matrix) {
+        return false;
+      }
+      const matrixWasPressed = pressed.has(matrix);
+      activeInputs.set(source, matrix);
+      keyDownAt.set(source, performance.now());
+      const changed = syncPressedFromSources();
+      if (!matrixWasPressed && pulseAssistEnabled && isMatrixToken(matrix)) {
+        queueKeyPulse(matrix);
+      }
+      if (changed) {
+        updateKeyUi();
+        sendInput(true);
+      }
+      return changed;
+    }
+
+    function finishReleaseInputSource(source) {
+      if (!activeInputs.has(source)) {
+        releaseTimers.delete(source);
+        keyDownAt.delete(source);
+        return false;
+      }
+      activeInputs.delete(source);
+      releaseTimers.delete(source);
+      keyDownAt.delete(source);
+      const changed = syncPressedFromSources();
+      if (changed) {
+        updateKeyUi();
+        sendInput(true);
+      }
+      return changed;
+    }
+
+    function releaseInputSource(source, minHoldMs = 0) {
+      clearReleaseTimer(source);
+      if (!activeInputs.has(source)) {
+        keyDownAt.delete(source);
+        return;
+      }
+      if (minHoldMs <= 0) {
+        finishReleaseInputSource(source);
+        return;
+      }
+      const started = keyDownAt.get(source) || performance.now();
+      const delay = Math.max(0, minHoldMs - (performance.now() - started));
+      releaseTimers.set(source, setTimeout(() => finishReleaseInputSource(source), delay));
+    }
+
+    function handleKey(event, isDown) {
+      if (isEditableTarget(event.target)) {
+        return;
+      }
+      if (key6Map.has(event.code)) {
+        const key6Bit = key6Map.get(event.code);
+        event.preventDefault();
+        const source = `key:${event.code}`;
+        if (isDown) {
+          pressInputSource(source, key6Token(key6Bit));
+        } else {
+          releaseInputSource(source);
+        }
+        return;
+      }
+      const matrix = keyMap.get(event.code);
+      if (!matrix) {
+        return;
+      }
+      event.preventDefault();
+      const source = `key:${event.code}`;
+      if (isDown) {
+        pressInputSource(source, matrix);
+      } else {
+        releaseInputSource(source);
+      }
+    }
+
+    function pressMatrix(matrix, source = `pointer:mouse:${matrix}`) {
+      pressInputSource(source, matrix);
+      app.focus();
+    }
+
+    function releaseMatrix(matrix, source = `pointer:mouse:${matrix}`) {
+      releaseInputSource(source, pointerMinHoldMs);
+      app.focus();
+    }
+
+    function pressKey6(bit, source = `pointer:mouse:key6:${bit}`) {
+      pressInputSource(source, key6Token(bit));
+      app.focus();
+    }
+
+    function releaseKey6(bit, source = `pointer:mouse:key6:${bit}`) {
+      releaseInputSource(source, pointerMinHoldMs);
+      app.focus();
+    }
+
+    function capturePointerSource(node, event) {
+      if (!node.setPointerCapture) {
+        return;
+      }
+      try {
+        node.setPointerCapture(event.pointerId);
+      } catch {
+      }
+    }
+
+    function releasePointerInputs(pointerId, minHoldMs = pointerMinHoldMs) {
+      const prefix = `pointer:${pointerId}:`;
+      let released = false;
+      for (const source of Array.from(activeInputs.keys())) {
+        if (!source.startsWith(prefix) || releaseTimers.has(source)) {
+          continue;
+        }
+        releaseInputSource(source, minHoldMs);
+        released = true;
+      }
+      if (released) {
+        app.focus();
+      }
+    }
+
+    function releaseAllInputs(lifecycle = false) {
+      for (const timerId of releaseTimers.values()) {
+        clearTimeout(timerId);
+      }
+      releaseTimers.clear();
+      clearActiveInputResend();
+      for (const timerId of pulseTokens.values()) {
+        clearTimeout(timerId);
+      }
+      pulseTokens.clear();
+      activeInputs.clear();
+      pressed.clear();
+      keyDownAt.clear();
+      updateKeyUi();
+      if (lifecycle) {
+        sendReleaseBeacon();
+      } else {
+        sendInput(true);
+      }
+    }
 
     pauseButton.addEventListener("click", () => {
       paused = !paused;
       pauseButton.textContent = paused ? "Resume" : "Pause";
       if (!paused) {
-        refresh();
+        refresh(true);
       }
     });
 
-    refreshButton.addEventListener("click", refresh);
-    imagePath.addEventListener("change", refresh);
-    statusPath.addEventListener("change", refresh);
-    refreshMs.addEventListener("change", setTimer);
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("image")) {
+      imagePath.value = params.get("image");
+    }
+    if (params.has("status")) {
+      statusPath.value = params.get("status");
+    }
+    if (params.has("refresh")) {
+      refreshMs.value = params.get("refresh");
+    }
+    if (params.has("pulse")) {
+      pulseAssistEnabled = params.get("pulse") !== "0";
+    }
+    if (params.get("diagnostics") === "1") {
+      diagnosticsVisible = true;
+    }
 
-    setTimer();
-    refresh();
+    diagnosticsToggle.addEventListener("click", () => setDiagnosticsVisible(!diagnosticsVisible));
+    refreshButton.addEventListener("click", () => refresh(true));
+    imagePath.addEventListener("change", () => {
+      closeFrameSocket();
+      ensureFrameSocket();
+      refresh(true);
+    });
+    statusPath.addEventListener("change", () => refresh(true));
+    refreshMs.addEventListener("change", setTimer);
+    window.addEventListener("pointerdown", unlockAudioPlayback, true);
+    window.addEventListener("keydown", unlockAudioPlayback, true);
+    window.addEventListener("keydown", event => handleKey(event, true), true);
+    window.addEventListener("keyup", event => handleKey(event, false), true);
+    for (const node of keyNodes) {
+      const matrix = node.dataset.matrix;
+      node.addEventListener("pointerdown", event => {
+        event.preventDefault();
+        capturePointerSource(node, event);
+        pressMatrix(matrix, `pointer:${event.pointerId}:${matrix}`);
+      });
+      node.addEventListener("pointerup", event => {
+        event.preventDefault();
+        releaseMatrix(matrix, `pointer:${event.pointerId}:${matrix}`);
+      });
+      node.addEventListener("pointercancel", event => {
+        event.preventDefault();
+        releasePointerInputs(event.pointerId);
+      });
+      node.addEventListener("lostpointercapture", event => releasePointerInputs(event.pointerId));
+      node.addEventListener("pointerleave", event => {
+        if (event.buttons) {
+          releasePointerInputs(event.pointerId);
+        }
+      });
+    }
+    for (const node of key6Nodes) {
+      const bit = node.dataset.key6;
+      node.addEventListener("pointerdown", event => {
+        event.preventDefault();
+        capturePointerSource(node, event);
+        pressKey6(bit, `pointer:${event.pointerId}:key6:${bit}`);
+      });
+      node.addEventListener("pointerup", event => {
+        event.preventDefault();
+        releaseKey6(bit, `pointer:${event.pointerId}:key6:${bit}`);
+      });
+      node.addEventListener("pointercancel", event => {
+        event.preventDefault();
+        releasePointerInputs(event.pointerId);
+      });
+      node.addEventListener("lostpointercapture", event => releasePointerInputs(event.pointerId));
+      node.addEventListener("pointerleave", event => {
+        if (event.buttons) {
+          releasePointerInputs(event.pointerId);
+        }
+      });
+    }
+    window.addEventListener("blur", () => releaseAllInputs(false));
+    window.addEventListener("pagehide", () => releaseAllInputs(true));
+    window.addEventListener("beforeunload", () => releaseAllInputs(true));
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") {
+        releaseAllInputs(true);
+      }
+    });
+
+    setDiagnosticsVisible(diagnosticsVisible);
+    updateKeyUi();
+    ensureInputSocket();
+    ensureFrameSocket();
+    ensureAudioSocket();
+    app.focus();
   </script>
 </body>
 </html>

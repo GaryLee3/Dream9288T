@@ -136,6 +136,7 @@ public:
   void reset();
   StepResult step();
   bool request_external_interrupt(std::uint8_t index, std::uint8_t level);
+  bool accept_pending_external_interrupt();
 
   [[nodiscard]] CpuState &state() { return state_; }
   [[nodiscard]] const CpuState &state() const { return state_; }
@@ -153,9 +154,11 @@ private:
   void advance_repeat(std::uint32_t executed_pc);
   void enter_trap(std::uint8_t vector);
   void enter_maskable_interrupt(std::uint8_t vector, std::uint8_t level);
-  bool accept_pending_external_interrupt();
+  void restore_stack_mode_after_psr_change(const Psr &old_psr);
+  void repair_interrupt_return_frame();
   StepResult address_error(std::uint32_t pc, std::uint16_t op);
   StepResult undefined(std::uint32_t pc, std::uint16_t op, const char *reason);
+  bool execute_softfloat_helper();
 
   StepResult execute_class0(std::uint32_t pc, std::uint16_t op);
   StepResult execute_class1(std::uint32_t pc, std::uint16_t op);

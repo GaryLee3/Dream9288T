@@ -183,6 +183,10 @@ bool load_program_headers(const std::vector<std::uint8_t> &elf, c33::Bus &bus, s
     if (!copy_to_address(bus, rom, vaddr, segment, error)) {
       return false;
     }
+    const auto paddr = read_u32(elf, header + 12);
+    if (paddr != vaddr && !copy_to_address(bus, rom, paddr, segment, error)) {
+      return false;
+    }
     loaded_any = true;
   }
   return true;
@@ -268,7 +272,7 @@ bool load_elf32_file(const std::string &path, c33::Bus &bus, ElfLoadResult &resu
   if (!load_program_headers(elf, bus, rom, phoff, phentsize, phnum, loaded_any, error)) {
     return false;
   }
-  if (!loaded_any && !load_alloc_sections(elf, bus, rom, shoff, shentsize, shnum, loaded_any, error)) {
+  if (!load_alloc_sections(elf, bus, rom, shoff, shentsize, shnum, loaded_any, error)) {
     return false;
   }
   if (!loaded_any) {

@@ -1,5 +1,7 @@
 .tools/
+build/
 build-*/
+**/__pycache__/
 *.elf
 *.exe
 *.ilk
@@ -11,5 +13,12 @@ build-*/
 tools/gnu33/out/
 tools/gnu33/stage/
 tools/nand/stage/
+tools/nand/stage_runtime/
+tools/nand/stage_*/
+tools/nand/tools/
 tools/oracle/out/
 tools/oracle/out-*/
+build_ps.txt
+run_ps.txt
+docs/*.rar
+docs/vs1003.pdf

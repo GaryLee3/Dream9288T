@@ -1,6 +1,7 @@
 #include "c33/bus.hpp"
 #include "c33/cpu.hpp"
 #include "c33/disasm.hpp"
+#include "c33/vs1003.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -45,6 +46,14 @@ std::uint16_t class0_00(std::uint8_t table_index, std::uint8_t reg = 0) {
 
 std::uint16_t class0_01(std::uint8_t table_index, std::uint8_t reg = 0) {
   return static_cast<std::uint16_t>(((table_index & 0x1f) << 6) | 0x0010u | (reg & 0x0f));
+}
+
+std::uint16_t class0_10(std::uint8_t table_index, std::uint8_t reg = 0) {
+  return static_cast<std::uint16_t>(((table_index & 0x1f) << 6) | 0x0020u | (reg & 0x0f));
+}
+
+std::uint16_t class0_11(std::uint8_t table_index, std::uint8_t reg = 0) {
+  return static_cast<std::uint16_t>(((table_index & 0x1f) << 6) | 0x0030u | (reg & 0x0f));
 }
 
 std::uint16_t class0_jump(std::uint8_t jump_index, std::int16_t displacement) {
@@ -150,6 +159,12 @@ void test_nop_alias_from_boot_stream() {
   expect(cpu.step().ok, "boot-stream nop alias executes");
   expect(cpu.state().pc == c33::Bus::kRomBase + 6, "nop alias advances PC");
   expect(c33::disassemble_basic(0x0024) == "nop", "disasm names boot-stream nop alias");
+
+  c33::Bus reg_field_bus;
+  auto reg_field_cpu = cpu_for(rom_with({0x0001}), reg_field_bus);
+  expect(reg_field_cpu.step().ok, "nop register-field alias executes");
+  expect(reg_field_cpu.state().pc == c33::Bus::kRomBase + 6, "nop register-field alias advances PC");
+  expect(c33::disassemble_basic(0x0001) == "nop", "disasm names nop register-field alias");
 }
 
 void test_slp_and_halt_stop_execution() {
@@ -162,6 +177,13 @@ void test_slp_and_halt_stop_execution() {
     expect(cpu.state().halt_mode == c33::HaltMode::Sleep, "slp records SLEEP stop mode");
     expect(cpu.state().pc == c33::Bus::kRomBase + 6, "slp advances PC before halting");
     expect(!cpu.step().ok, "halted CPU refuses another step");
+
+    c33::Bus alias_bus;
+    auto alias_cpu = cpu_for(rom_with({0x0045}), alias_bus);
+    expect(alias_cpu.step().ok, "slp register-field alias executes");
+    expect(alias_cpu.state().halted, "slp alias marks the CPU halted");
+    expect(alias_cpu.state().halt_mode == c33::HaltMode::Sleep, "slp alias records SLEEP stop mode");
+    expect(c33::disassemble_basic(0x0045) == "slp", "disasm names slp register-field alias");
   }
 
   {
@@ -1553,6 +1575,60 @@ void test_interrupt_flags_and_timer16_request() {
   expect(found, "16-bit timer compare B1 raises external interrupt vector 34 at configured priority");
 }
 
+void test_os_tick_timer5_compare_b_request() {
+  c33::Bus bus;
+
+  bus.write8(0x00040268u, 0x40u);
+  bus.write8(0x00040274u, 0x40u);
+  bus.write8(0x00040284u, 0xc0u);
+  bus.write8(0x0004014cu, 0x0eu);
+  bus.write16(0x000481a8u, 0xffffu);
+  bus.write16(0x000481aau, 500u);
+  bus.write8(0x000481aeu, 0x03u);
+  bus.advance_peripherals(1024u * 500u);
+
+  bool found = false;
+  for (const auto &request : bus.interrupt_requests()) {
+    found = found || (request.index == 34u && request.level == 4u);
+  }
+  expect(found, "16-bit timer5 compare B raises the OS tick external interrupt vector 50");
+}
+
+void test_timer16_compare_b_wrap_suppresses_later_compare_a() {
+  c33::Bus bus;
+
+  bus.write8(0x00040268u, 0x01u);
+  bus.write8(0x00040274u, 0x0cu);
+  bus.write8(0x00040284u, 0x0cu);
+  bus.write8(0x0004014bu, 0x08u);
+  bus.write16(0x000481a0u, 0xffffu);
+  bus.write16(0x000481a2u, 48000u);
+  bus.write8(0x000481a6u, 0x03u);
+  bus.advance_peripherals(70000u);
+
+  const auto flags = bus.read8(0x00040284u);
+  expect((flags & 0x04u) != 0, "16-bit timer4 compare B raises its periodic interrupt flag");
+  expect((flags & 0x08u) == 0, "16-bit timer4 compare B wraps before the later compare A flag");
+}
+
+void test_gui_timer2_compare_b_request() {
+  c33::Bus bus;
+
+  bus.write8(0x00040267u, 0x03u);
+  bus.write8(0x00040273u, 0x04u);
+  bus.write8(0x00040283u, 0x04u);
+  bus.write8(0x00040149u, 0x08u);
+  bus.write16(0x00048192u, 4u);
+  bus.write8(0x00048196u, 0x03u);
+  bus.advance_peripherals(4u);
+
+  bool found = false;
+  for (const auto &request : bus.interrupt_requests()) {
+    found = found || (request.index == 22u && request.level == 3u);
+  }
+  expect(found, "16-bit timer2 compare B raises the GUI timer external interrupt vector 38");
+}
+
 void test_sleep_wakeup_does_not_advance_internal_timers() {
   c33::Bus bus;
 
@@ -1574,6 +1650,32 @@ void test_sleep_wakeup_does_not_advance_internal_timers() {
     found = found || (request.index == 18u && request.level == 3u);
   }
   expect(found, "normal peripheral advancement still runs 16-bit timers");
+}
+
+void test_clock_timer_calendar_registers_advance_from_firmware_seed() {
+  c33::Bus bus;
+
+  bus.write8(0x00040151u, 0x02u);
+  bus.write8(0x00040154u, 58u);
+  bus.write8(0x00040155u, 59u);
+  bus.write8(0x00040156u, 23u);
+  bus.write8(0x00040157u, 0xcfu);
+  bus.write8(0x00040158u, 0x95u);
+  bus.write8(0x00040151u, 0x01u);
+
+  bus.advance_peripherals(2u * 48000000u);
+
+  expect(bus.read8(0x00040154u) == 0u, "RTC seconds carry into minutes");
+  expect(bus.read8(0x00040155u) == 0u, "RTC minutes carry into hours");
+  expect(bus.read8(0x00040156u) == 0u, "RTC hours wrap at midnight");
+  expect(bus.read8(0x00040157u) == 0xd0u && bus.read8(0x00040158u) == 0x95u,
+         "RTC day count advances after midnight");
+
+  bus.write8(0x00040151u, 0x02u);
+  expect(bus.read8(0x00040153u) == 0u && bus.read8(0x00040154u) == 0u &&
+             bus.read8(0x00040155u) == 0u && bus.read8(0x00040156u) == 0u &&
+             bus.read8(0x00040157u) == 0u && bus.read8(0x00040158u) == 0u,
+         "RTC reset clears divider and calendar registers");
 }
 
 void test_timer_interrupt_wakes_halted_cpu() {
@@ -1637,6 +1739,47 @@ void test_key_input_transition_interrupt_request() {
   expect(found, "K1 input flag requests external interrupt vector 21 at configured priority");
 }
 
+void test_key_matrix_input_interrupt_request_is_immediate() {
+  c33::Bus bus;
+
+  bus.write8(0x00040262u, 0x03u);
+  bus.write8(0x00040270u, 0x10u);
+  bus.write8(0x000402cau, 0x00u);
+  bus.write8(0x000402ccu, 0x0fu);
+  bus.write8(0x000402ceu, 0x0fu);
+  bus.write8(0x00300f46u, 0xfeu);
+  bus.advance_peripherals(1);
+  expect((bus.read8(0x00040280u) & 0x10u) == 0u, "matched K0 matrix input starts with no FK0 flag");
+
+  bus.set_key_matrix(0u, 0u, true);
+  bool found = false;
+  for (const auto &request : bus.interrupt_requests()) {
+    found = found || (request.index == 4u && request.level == 3u);
+  }
+  expect((bus.read8(0x00040280u) & 0x10u) != 0u, "matrix key press immediately raises FK0");
+  expect(found, "matrix key press immediately requests the key input interrupt");
+}
+
+void test_key_matrix_interrupt_comparator_samples_without_cpu_port_read() {
+  c33::Bus bus;
+
+  bus.write8(0x00040262u, 0x03u);
+  bus.write8(0x00040270u, 0x10u);
+  bus.write8(0x000402cau, 0x00u);
+  bus.write8(0x000402ccu, 0x0fu);
+  bus.write8(0x000402ceu, 0x0fu);
+  bus.write8(0x00300f46u, 0xfeu);
+  const auto samples_before = bus.key_matrix_sample_read_count();
+
+  bus.set_key_matrix(0u, 0u, true);
+  (void)bus.interrupt_requests();
+
+  expect(bus.key_matrix_sample_read_count() > samples_before,
+         "key input comparator samples the matrix without a CPU K5/P0 read");
+  expect(bus.last_key_matrix_sample_read() == 0xfeu,
+         "hardware comparator sample records the selected pressed column");
+}
+
 void test_sleep_wakeup_reasserts_held_key_level() {
   c33::Bus bus;
 
@@ -1669,10 +1812,60 @@ void test_key_matrix_scan_row_drives_active_low_columns() {
   expect((bus.read8(0x000402d1u) & 0xf0u) == 0xd0u, "selected matrix row pulls P0 column 5 low");
 
   bus.set_key_matrix(2u, 5u, false);
+  bus.set_key_matrix(2u, 6u, true);
+  bus.write8(0x00300f46u, 0xfbu);
+  expect((bus.read8(0x000402d1u) & 0xf0u) == 0xb0u, "selected matrix row pulls P0 column 6 low");
+  bus.set_key_matrix(2u, 6u, false);
+  bus.set_key_matrix(2u, 7u, true);
+  bus.write8(0x00300f46u, 0xfbu);
+  expect((bus.read8(0x000402d1u) & 0xf0u) == 0x70u, "selected matrix row pulls P0 column 7 low");
+  bus.set_key_matrix(2u, 7u, false);
   expect((bus.read8(0x000402d1u) & 0xf0u) == 0xf0u, "released matrix key restores high columns");
   bus.set_key_matrix(0u, 0u, true);
   bus.write8(0x00300f46u, 0xfeu);
   expect((bus.read8(0x000402c1u) & 0x0fu) == 0x0eu, "selected matrix row pulls K5 column 0 low");
+}
+
+void test_key_matrix_p0_high_column_4_raises_port_input_interrupt() {
+  c33::Bus bus;
+
+  bus.write8(0x000402c7u, 0xaau);
+  bus.write8(0x000402c8u, 0x0fu);
+  bus.write8(0x000402c9u, 0xffu);
+  bus.write8(0x00040277u, 0x3cu);
+  bus.write8(0x00300f46u, 0xdfu);
+  bus.advance_peripherals(1);
+  expect((bus.read8(0x00040287u) & 0x04u) == 0u, "unpressed P0 high column starts quiet");
+
+  bus.set_key_matrix(5u, 4u, true);
+  bus.advance_peripherals(1);
+  expect((bus.read8(0x00040287u) & 0x04u) != 0u, "P0 high matrix column raises port input interrupt");
+}
+
+void test_key_matrix_p0_high_column_6_raises_port_input_interrupt() {
+  c33::Bus bus;
+
+  bus.write8(0x000402c7u, 0xaau);
+  bus.write8(0x000402c8u, 0x0fu);
+  bus.write8(0x000402c9u, 0xffu);
+  bus.write8(0x00040277u, 0x3cu);
+  bus.write8(0x00300f46u, 0xfbu);
+  bus.advance_peripherals(1);
+  expect((bus.read8(0x00040287u) & 0x10u) == 0u, "unpressed P0 column 6 starts quiet");
+
+  bus.set_key_matrix(2u, 6u, true);
+  bus.advance_peripherals(1);
+  expect((bus.read8(0x00040287u) & 0x10u) != 0u, "P0 column 6 matrix key raises port input interrupt");
+}
+
+void test_key_matrix_any_key_drives_k6_wake_low() {
+  c33::Bus bus;
+
+  expect((bus.read8(0x000402c4u) & 0x01u) != 0u, "released matrix starts with K6 wake high");
+  bus.set_key_matrix(5u, 4u, true);
+  expect((bus.read8(0x000402c4u) & 0x01u) == 0u, "pressed matrix key pulls K6 wake low");
+  bus.set_key_matrix(5u, 4u, false);
+  expect((bus.read8(0x000402c4u) & 0x01u) != 0u, "releasing all matrix keys restores K6 wake high");
 }
 
 void test_input_ports_read_external_high_when_configured_as_inputs() {
@@ -1982,6 +2175,78 @@ void test_conditional_branch_condition_matrix() {
   expect(!branch_taken(0b01101, [](c33::Psr &psr) { psr.set_z(true); }), "jrne is not taken when Z=1");
 }
 
+void test_extended_cmp_jrle_falls_through_for_greater_value() {
+  c33::Bus bus;
+  auto cpu = cpu_for(rom_with({
+                         ext(0x2),
+                         class3(0b1011, 2, 0x31),
+                         ext(0x1),
+                         class3(0b1010, 2, 0x20),
+                         class0_jump(0b00111, 0x88),
+                         class3(0b1011, 1, 1),
+                         class3(0b1011, 1, 2),
+                     }),
+                     bus);
+
+  expect(cpu.step().ok, "extended ld prefix executes");
+  expect(cpu.step().ok, "ld.w r2,0xb1 executes");
+  expect(cpu.state().r[2] == 0xb1u, "extended ld.w forms 0xb1");
+  expect(cpu.step().ok, "extended cmp prefix executes");
+  expect(cpu.step().ok, "cmp r2,0x60 executes");
+  expect(!cpu.state().psr.n() && !cpu.state().psr.z() && !cpu.state().psr.v(),
+         "cmp 0xb1 - 0x60 is positive non-zero");
+  expect(cpu.step().ok, "jrle executes");
+  expect(cpu.step().ok, "fallthrough executes");
+  expect(cpu.state().r[1] == 1u, "jrle falls through when lhs is greater than rhs");
+}
+
+void test_extended_cmp_jrle_branches_for_smaller_value() {
+  c33::Bus bus;
+  auto cpu = cpu_for(rom_with({
+                         ext(0x1),
+                         class3(0b1010, 2, 0x20),
+                         class0_jump(0b00111, 4),
+                         class3(0b1011, 1, 1),
+                         class3(0b1011, 1, 2),
+                     }),
+                     bus);
+  cpu.state().r[2] = 0x25u;
+
+  expect(cpu.step().ok, "extended cmp prefix executes");
+  expect(cpu.step().ok, "cmp r2,0x60 executes");
+  expect(cpu.state().psr.n() && !cpu.state().psr.z() && !cpu.state().psr.v(),
+         "cmp 0x25 - 0x60 is negative non-zero");
+  expect(cpu.step().ok, "jrle executes");
+  expect(cpu.step().ok, "branch target executes");
+  expect(cpu.state().r[1] == 2u, "jrle branches when lhs is smaller than rhs");
+}
+
+void test_register_move_delay_slot_preserves_cmp_flags_for_following_branch() {
+  c33::Bus bus;
+  auto cpu = cpu_for(rom_with({
+                         ext(0x1),
+                         class3(0b1010, 2, 0x20),
+                         class0_jump_d(0b01100, 4),
+                         class1(0b01110, 3, 8),
+                         class0_jump(0b00111, 4),
+                         class3(0b1011, 1, 1),
+                         class3(0b1011, 1, 2),
+                     }),
+                     bus);
+  cpu.state().r[2] = 0x25u;
+  cpu.state().r[8] = 0x0253a3c8u;
+
+  expect(cpu.step().ok, "extended cmp prefix executes");
+  expect(cpu.step().ok, "cmp r2,0x60 executes");
+  expect(cpu.step().ok, "not-taken delayed jreq executes");
+  expect(cpu.step().ok, "delay slot register move executes");
+  expect(cpu.state().r[3] == 0x0253a3c8u, "delay slot register move executes");
+  expect(cpu.state().psr.n() && !cpu.state().psr.z(), "register move preserves cmp flags");
+  expect(cpu.step().ok, "jrle executes using preserved flags");
+  expect(cpu.step().ok, "branch target executes");
+  expect(cpu.state().r[1] == 2u, "jrle branches after register move delay slot");
+}
+
 void test_delayed_conditional_branch_taken_executes_slot() {
   c33::Bus bus;
   auto cpu = cpu_for(rom_with({
@@ -2080,6 +2345,38 @@ void test_pushn_popn_roundtrip() {
          "pushn/popn round-trips registers");
 }
 
+void test_class0_low_kind_aliases() {
+  c33::Bus bus;
+  auto cpu = cpu_for(rom_with({
+                         class0_10(0b01000, 0),
+                         class0_10(0b01001, 0),
+                     }),
+                     bus);
+  cpu.state().sp = 0x100;
+  cpu.state().r[0] = 0x12345678u;
+
+  expect(cpu.step().ok, "pushn low-kind alias executes");
+  expect(cpu.state().sp == 0xfcu && bus.read32(0xfc) == 0x12345678u, "pushn alias pushes r0");
+  cpu.state().r[0] = 0;
+  expect(cpu.step().ok, "popn low-kind alias executes");
+  expect(cpu.state().sp == 0x100u && cpu.state().r[0] == 0x12345678u, "popn alias restores r0");
+
+  expect(c33::disassemble_basic(class0_10(0b01001, 0)) == "popn %r0", "disasm names popn alias");
+  expect(c33::disassemble_basic(class0_11(0b01000, 0)) == "divu.w %r0", "disasm names divu.w alias");
+  expect(c33::disassemble_basic(class0_10(0b01010, 0)) == "repeat %r0", "disasm names repeat register alias");
+  expect(c33::disassemble_basic(class0_11(0b01011, 0)) == "repeat 0x0", "disasm names repeat immediate alias");
+  expect(c33::disassemble_basic(class0_10(0b01011, 0)) == "jpr %r0", "disasm names jpr alias");
+
+  c33::Bus ext_bus;
+  auto ext_cpu = cpu_for(rom_with({ext(0x3e6), class0_10(0b01001, 0)}), ext_bus);
+  ext_cpu.state().sp = 0xfc;
+  ext_bus.write32(0xfc, 0x55667788u);
+  expect(ext_cpu.step().ok, "EXT before popn alias is accepted");
+  expect(ext_cpu.step().ok, "popn alias consumes a pending EXT");
+  expect(ext_cpu.state().sp == 0x100u && ext_cpu.state().r[0] == 0x55667788u,
+         "EXT-prefixed popn alias restores r0");
+}
+
 void test_single_push_pop_special_and_macclr() {
   c33::Bus bus;
   auto cpu = cpu_for(rom_with({
@@ -2166,6 +2463,7 @@ void test_minimal_nand_large_page_protocol() {
   dump[page_data] = 0xee;
   dump[page_data + 5] = 0x3c;
   dump[page_data + page_spare] = 0xdd;
+  dump[page_data + page_spare + page_data] = 0xbc;
 
   c33::Bus bus;
   bus.set_nand_dump(std::move(dump));
@@ -2228,6 +2526,15 @@ void test_minimal_nand_large_page_protocol() {
   expect(bus.read8(nand) == 0x3cu, "legacy NAND command 0x50 reads from the page spare/OOB area");
 
   bus.write8(port2, 0x10);
+  bus.write8(nand, 0x50);
+  bus.write8(port2, 0x20);
+  for (const auto byte : {0x00u, 0x00u, 0x01u, 0x00u, 0x00u}) {
+    bus.write8(nand, static_cast<std::uint8_t>(byte));
+  }
+  bus.write8(port2, 0x00);
+  expect(bus.read8(nand) == 0xbcu, "legacy NAND command 0x50 supports 5-cycle large-page row addresses");
+
+  bus.write8(port2, 0x10);
   bus.write8(nand, 0x00);
   bus.write8(port2, 0x20);
   for (const auto byte : {0x00u, 0x00u, 0x00u, 0x00u, 0x00u}) {
@@ -2255,6 +2562,135 @@ void test_minimal_nand_large_page_protocol() {
   bus.write8(0x00300102u, 0x01u);
   expect((bus.read8(0x00300102u) & 0x01u) != 0, "NAND ECC enable register stores enable bit");
   expect(bus.read8(0x00300104u) == 0xffu, "NAND ECC parity registers default to erased state");
+}
+
+void test_nand_internal_copyback_copies_page_cache() {
+  static constexpr std::uint32_t port2 = 0x000402d9u;
+  static constexpr std::uint32_t nand = 0x04000000u;
+  static constexpr std::size_t page_data = 2048u;
+  static constexpr std::size_t page_spare = 64u;
+  static constexpr std::size_t page_size = page_data + page_spare;
+
+  std::vector<std::uint8_t> dump(page_size * 3, 0xff);
+  dump[page_size + 0x000] = 0x4b;
+  dump[page_size + 0x001] = 0x46;
+  dump[page_size + 0x17f] = 0x27;
+  dump[page_size + page_data + 6] = 0xd1;
+  dump[page_size + page_data + 7] = 0x05;
+
+  c33::Bus bus;
+  bus.set_nand_dump(std::move(dump));
+
+  bus.write8(port2, 0x10);
+  bus.write8(nand, 0x00);
+  bus.write8(port2, 0x20);
+  for (const auto byte : {0x00u, 0x00u, 0x01u, 0x00u, 0x00u}) {
+    bus.write8(nand, static_cast<std::uint8_t>(byte));
+  }
+  bus.write8(port2, 0x10);
+  bus.write8(nand, 0x35);
+
+  bus.write8(nand, 0x85);
+  bus.write8(port2, 0x20);
+  for (const auto byte : {0x00u, 0x00u, 0x02u, 0x00u, 0x00u}) {
+    bus.write8(nand, static_cast<std::uint8_t>(byte));
+  }
+  bus.write8(port2, 0x10);
+  bus.write8(nand, 0x10);
+
+  bus.write8(nand, 0x00);
+  bus.write8(port2, 0x20);
+  for (const auto byte : {0x00u, 0x00u, 0x02u, 0x00u, 0x00u}) {
+    bus.write8(nand, static_cast<std::uint8_t>(byte));
+  }
+  bus.write8(port2, 0x10);
+  bus.write8(nand, 0x30);
+  bus.write8(port2, 0x00);
+  expect(bus.read8(nand) == 0x4bu, "NAND internal copyback copies source page byte 0");
+  expect(bus.read8(nand) == 0x46u, "NAND internal copyback copies source page byte 1");
+
+  bus.write8(port2, 0x10);
+  bus.write8(nand, 0x50);
+  bus.write8(port2, 0x20);
+  for (const auto byte : {0x06u, 0x00u, 0x02u, 0x00u, 0x00u}) {
+    bus.write8(nand, static_cast<std::uint8_t>(byte));
+  }
+  bus.write8(port2, 0x00);
+  expect(bus.read8(nand) == 0xd1u, "NAND internal copyback copies source OOB byte 6");
+  expect(bus.read8(nand) == 0x05u, "NAND internal copyback copies source OOB byte 7");
+}
+
+void test_nand_dirty_ranges_cover_program_copyback_and_erase() {
+  static constexpr std::uint32_t port2 = 0x000402d9u;
+  static constexpr std::uint32_t nand = 0x04000000u;
+  static constexpr std::size_t page_size = 2048u + 64u;
+  static constexpr std::size_t block_size = page_size * 64u;
+
+  c33::Bus bus;
+  bus.set_nand_dump(std::vector<std::uint8_t>(block_size * 2u, 0xffu));
+  expect(bus.nand_dirty_ranges().empty(), "loading a NAND dump starts with no persistence dirt");
+
+  bus.write8(port2, 0x10u);
+  bus.write8(nand, 0x80u);
+  bus.write8(port2, 0x20u);
+  for (const auto byte : {0x10u, 0x00u, 0x01u, 0x00u, 0x00u}) {
+    bus.write8(nand, static_cast<std::uint8_t>(byte));
+  }
+  bus.write8(port2, 0x00u);
+  bus.write8(nand, 0x12u);
+  bus.write8(nand, 0x34u);
+  bus.write8(port2, 0x10u);
+  bus.write8(nand, 0x10u);
+
+  const auto programmed_offset = page_size + 0x10u;
+  expect(bus.nand_dump()[programmed_offset] == 0x12u && bus.nand_dump()[programmed_offset + 1u] == 0x34u,
+         "NAND page programming updates the writable backing image");
+  auto dirty = bus.take_nand_dirty_ranges();
+  expect(dirty.size() == 1u && dirty[0].offset == programmed_offset && dirty[0].size == 2u,
+         "sequential NAND programming coalesces into one persistence range");
+  expect(bus.nand_dirty_ranges().empty(), "taking NAND dirty ranges acknowledges persisted data");
+
+  bus.write8(nand, 0x00u);
+  bus.write8(port2, 0x20u);
+  for (const auto byte : {0x00u, 0x00u, 0x01u, 0x00u, 0x00u}) {
+    bus.write8(nand, static_cast<std::uint8_t>(byte));
+  }
+  bus.write8(port2, 0x10u);
+  bus.write8(nand, 0x35u);
+  bus.write8(nand, 0x85u);
+  bus.write8(port2, 0x20u);
+  for (const auto byte : {0x00u, 0x00u, 0x02u, 0x00u, 0x00u}) {
+    bus.write8(nand, static_cast<std::uint8_t>(byte));
+  }
+  bus.write8(port2, 0x10u);
+  bus.write8(nand, 0x10u);
+  dirty = bus.take_nand_dirty_ranges();
+  expect(dirty.size() == 1u && dirty[0].offset == page_size * 2u && dirty[0].size == page_size,
+         "NAND copyback marks the complete destination page for persistence");
+
+  bus.write8(nand, 0x60u);
+  bus.write8(port2, 0x20u);
+  for (const auto byte : {0x40u, 0x00u, 0x00u}) {
+    bus.write8(nand, static_cast<std::uint8_t>(byte));
+  }
+  bus.write8(port2, 0x10u);
+  bus.write8(nand, 0xd0u);
+  dirty = bus.take_nand_dirty_ranges();
+  expect(dirty.size() == 1u && dirty[0].offset == block_size && dirty[0].size == block_size,
+         "NAND block erase marks the whole physical block for persistence");
+
+  bus.set_nand_writable(false);
+  bus.write8(nand, 0x80u);
+  bus.write8(port2, 0x20u);
+  for (const auto byte : {0x10u, 0x00u, 0x01u, 0x00u, 0x00u}) {
+    bus.write8(nand, static_cast<std::uint8_t>(byte));
+  }
+  bus.write8(port2, 0x00u);
+  bus.write8(nand, 0x56u);
+  bus.write8(port2, 0x10u);
+  bus.write8(nand, 0x10u);
+  expect(bus.nand_dump()[programmed_offset] == 0x12u && bus.nand_dirty_ranges().empty(),
+         "read-only NAND ignores page programming and produces no persistence ranges");
 }
 
 void test_nand_ecc_generator_8bit_512_byte_mode() {
@@ -2310,6 +2746,9 @@ void test_minimal_sdram_initial_register() {
   bus.write16(0x003a0200u, 0x0009u);
   bus.write16(0x003a0202u, 0x0004u);
   expect((bus.read16(0x003a0202u) & 0x0008u) != 0, "SDRAM MRS trigger raises SDEN");
+  bus.write16(0x003a0200u, 0x0009u);
+  bus.write16(0x003a0202u, 0x0001u);
+  expect((bus.read16(0x003a0202u) & 0x0008u) != 0, "SDRAM init trigger raises SDEN");
 
   bus.write16(0x003a0200u, 0x0000u);
   expect((bus.read16(0x003a0202u) & 0x0008u) == 0, "clearing SDON clears SDEN");
@@ -2603,6 +3042,225 @@ void test_minimal_bus_arbiter_register_window() {
   expect(bus.unknown_accesses().empty(), "minimal bus arbiter register access is modeled");
 }
 
+void test_vs1003_device_dreq_and_mp3_header_state() {
+  c33::vs1003::Device device;
+
+  expect(!device.dreq(), "VS1003 reset starts DREQ busy");
+  device.advance(16600u);
+  expect(device.dreq(), "VS1003 raises DREQ after reset busy clocks");
+
+  device.sci_write(c33::vs1003::Device::kSciVol, 0x2020u);
+  expect(!device.dreq(), "VS1003 SCI write briefly lowers DREQ");
+  device.advance(2100u);
+  expect(device.sci_read(c33::vs1003::Device::kSciVol) == 0x2020u, "VS1003 SCI register write is readable");
+
+  for (const auto value : {0xffu, 0xfbu, 0x90u, 0x64u}) {
+    device.sdi_write(static_cast<std::uint8_t>(value));
+  }
+  expect(device.stream_kind() == c33::vs1003::StreamKind::Mp3, "VS1003 detects an MP3 frame header");
+  expect(device.sci_read(c33::vs1003::Device::kSciHdat1) == 0xfffbu, "VS1003 exposes MP3 HDAT1");
+  expect(device.sci_read(c33::vs1003::Device::kSciHdat0) == 0x9064u, "VS1003 exposes MP3 HDAT0");
+  expect(device.sci_read(c33::vs1003::Device::kSciAudata) != 0u, "VS1003 exposes decoded audio format");
+  expect(device.audio_stream_bytes_pending() == 4u, "VS1003 keeps accepted SDI stream bytes for host playback");
+  auto head = device.take_audio_stream_bytes(2u);
+  expect(head.size() == 2u && head[0] == 0xffu && head[1] == 0xfbu,
+         "VS1003 audio stream can be drained in chunks");
+  auto tail = device.take_audio_stream_bytes();
+  expect(tail.size() == 2u && tail[0] == 0x90u && tail[1] == 0x64u,
+         "VS1003 audio stream drains remaining bytes");
+}
+
+void test_vs1003_sdi_test_commands_are_control_not_audio() {
+  c33::vs1003::Device device;
+
+  const std::uint8_t sine_test[] = {0x53u, 0xefu, 0x6eu, 0x7eu, 0x00u, 0x00u, 0x00u, 0x00u};
+  for (const auto value : sine_test) {
+    device.sdi_write(value);
+  }
+  expect(device.audio_stream_bytes_pending() == 0u,
+         "VS1003 sine command is control-only and is not exposed as host audio when SM_TESTS is clear");
+  expect(device.stream_kind() == c33::vs1003::StreamKind::None,
+         "VS1003 sine command without SM_TESTS does not start a synthetic stream");
+
+  device.sci_write(c33::vs1003::Device::kSciMode, 0x0820u);
+  for (const auto value : sine_test) {
+    device.sdi_write(value);
+  }
+  expect(device.audio_stream_bytes_pending() == 0u, "VS1003 sine test command is not exposed as audio stream");
+  expect(device.stream_kind() == c33::vs1003::StreamKind::None, "VS1003 sine test is modeled as control state only");
+
+  const std::uint8_t exit_test[] = {0x45u, 0x78u, 0x69u, 0x74u, 0x00u, 0x00u, 0x00u, 0x00u};
+  for (const auto value : exit_test) {
+    device.sdi_write(value);
+  }
+  expect(device.audio_stream_bytes_pending() == 0u, "VS1003 sine test exit command is not exposed as audio stream");
+
+  const std::uint8_t memory_test[] = {0x4du, 0xeau, 0x6du, 0x54u, 0x00u, 0x00u, 0x00u, 0x00u};
+  for (const auto value : memory_test) {
+    device.sdi_write(value);
+  }
+  expect(device.audio_stream_bytes_pending() == 0u, "VS1003 memory test command is not exposed as audio stream");
+  expect(device.sci_read(c33::vs1003::Device::kSciHdat0) == 0x807fu,
+         "VS1003 memory test reports an all-ok functional result");
+
+  const std::uint8_t sci_test[] = {0x53u, 0x70u, 0xeeu, c33::vs1003::Device::kSciMode,
+                                   0x00u, 0x00u, 0x00u, 0x00u};
+  for (const auto value : sci_test) {
+    device.sdi_write(value);
+  }
+  expect(device.audio_stream_bytes_pending() == 0u, "VS1003 SCI test command is not exposed as audio stream");
+  expect(device.sci_read(c33::vs1003::Device::kSciHdat0) == 0x0820u,
+         "VS1003 SCI test copies selected register into HDAT0");
+
+  for (const auto value : {0xffu, 0xfbu, 0x90u, 0x64u}) {
+    device.sdi_write(static_cast<std::uint8_t>(value));
+  }
+  expect(device.audio_stream_bytes_pending() == 4u, "VS1003 standard stream still reaches host playback buffer");
+  expect(device.stream_kind() == c33::vs1003::StreamKind::Mp3, "VS1003 standard MP3 detection remains active");
+}
+
+void test_vs1003_wav_header_state_stream_end_and_flow_control() {
+  c33::vs1003::Device device;
+  device.advance(16600u);
+
+  const std::uint8_t wav_header[] = {
+      'R', 'I', 'F', 'F', 0x00u, 0x00u, 0x00u, 0x00u, 'W', 'A', 'V', 'E',
+      'f', 'm', 't', ' ', 0x10u, 0x00u, 0x00u, 0x00u, 0x01u, 0x00u, 0x01u, 0x00u,
+      0x40u, 0x1fu, 0x00u, 0x00u, 0x80u, 0x3eu, 0x00u, 0x00u, 0x02u, 0x00u,
+      0x10u, 0x00u, 'd', 'a', 't', 'a', 0x00u, 0x00u, 0x00u, 0x00u,
+  };
+  for (const auto value : wav_header) {
+    device.sdi_write(value);
+  }
+
+  expect(device.stream_kind() == c33::vs1003::StreamKind::Wav, "VS1003 detects a PCM WAV stream");
+  expect(device.sci_read(c33::vs1003::Device::kSciHdat1) == 0x7665u &&
+             device.sci_read(c33::vs1003::Device::kSciHdat0) == 0x7761u,
+         "VS1003 exposes WAV identity through HDAT1 and HDAT0");
+  expect(device.sci_read(c33::vs1003::Device::kSciAudata) == 8000u,
+         "VS1003 exposes an 8 kHz mono WAV format through AUDATA");
+
+  const auto generation_before_end = device.audio_stream_generation();
+  device.sci_write(c33::vs1003::Device::kSciMode, 0x0808u);
+  expect(device.stream_kind() == c33::vs1003::StreamKind::None,
+         "VS1003 SM_OUTOFWAV ends the active WAV stream");
+  expect(device.audio_stream_bytes_pending() == 0u &&
+             device.audio_stream_generation() > generation_before_end,
+         "VS1003 stream end clears host audio and advances its generation");
+
+  const auto accepted_before_reset = device.sdi_bytes_accepted_total();
+  expect(accepted_before_reset == sizeof(wav_header),
+         "VS1003 lifetime accepted-byte counter includes the WAV header");
+  device.reset();
+  expect(device.sdi_bytes_accepted() == 0u &&
+             device.sdi_bytes_accepted_total() == accepted_before_reset,
+         "VS1003 reset clears generation counters without hiding lifetime flow-control history");
+  device.advance(16600u);
+  for (std::size_t index = 0; index < 2017u; ++index) {
+    device.sdi_write(0x55u);
+  }
+  expect(!device.dreq(), "VS1003 lowers DREQ when fewer than 32 FIFO bytes remain free");
+  expect(device.sdi_bytes_dropped() == 0u, "VS1003 accepts data up to its DREQ flow-control threshold");
+  expect(device.sdi_bytes_accepted_total() == accepted_before_reset + 2017u &&
+             device.sdi_bytes_dropped_total() == 0u,
+         "VS1003 lifetime counters retain accepted bytes and zero drops across decoder resets");
+  device.advance(1152u);
+  expect(device.dreq(), "VS1003 raises DREQ after draining enough FIFO space for 32 bytes");
+}
+
+void test_vs1003_wram_and_additional_stream_identification() {
+  c33::vs1003::Device device;
+  device.advance(16600u);
+
+  device.sci_write(c33::vs1003::Device::kSciWramAddr, 0x1234u);
+  device.sci_write(c33::vs1003::Device::kSciWram, 0xbeefu);
+  device.sci_write(c33::vs1003::Device::kSciWramAddr, 0x1234u);
+  expect(device.sci_read(c33::vs1003::Device::kSciWram) == 0xbeefu,
+         "VS1003 exposes WRAM writes through the addressed SCI window");
+
+  device.reset();
+  const std::uint8_t midi_header[] = {'M', 'T', 'h', 'd'};
+  for (const auto value : midi_header) {
+    device.sdi_write(value);
+  }
+  expect(device.stream_kind() == c33::vs1003::StreamKind::Midi,
+         "VS1003 identifies a standard MIDI header");
+
+  device.reset();
+  const std::uint8_t asf_header[] = {
+      0x30u, 0x26u, 0xb2u, 0x75u, 0x8eu, 0x66u, 0xcfu, 0x11u,
+      0xa6u, 0xd9u, 0x00u, 0xaau, 0x00u, 0x62u, 0xceu, 0x6cu,
+  };
+  for (const auto value : asf_header) {
+    device.sdi_write(value);
+  }
+  expect(device.stream_kind() == c33::vs1003::StreamKind::Wma,
+         "VS1003 identifies a WMA ASF header");
+}
+
+std::uint16_t bus_vs1003_sci_read(c33::Bus &bus, std::uint8_t index) {
+  bus.write8(0x00300020u, 0x00u);
+  bus.write8(0x003a0002u, 0x03u);
+  bus.write8(0x003a0002u, index);
+  bus.write8(0x003a0002u, 0x00u);
+  const auto high = bus.read8(0x003a0000u);
+  bus.write8(0x003a0002u, 0x00u);
+  const auto low = bus.read8(0x003a0000u);
+  bus.write8(0x00300020u, 0x02u);
+  return static_cast<std::uint16_t>((static_cast<std::uint16_t>(high) << 8u) | low);
+}
+
+void bus_vs1003_sci_write(c33::Bus &bus, std::uint8_t index, std::uint16_t value) {
+  bus.write8(0x00300020u, 0x00u);
+  bus.write8(0x003a0002u, 0x02u);
+  bus.write8(0x003a0002u, index);
+  bus.write8(0x003a0002u, static_cast<std::uint8_t>((value >> 8u) & 0xffu));
+  bus.write8(0x003a0002u, static_cast<std::uint8_t>(value & 0xffu));
+  bus.write8(0x00300020u, 0x02u);
+}
+
+void test_vs1003_bus_bridge_sci_sdi_and_dreq() {
+  c33::Bus bus;
+
+  expect((bus.read8(0x00300022u) & 0x01u) == 0u, "VS1003 DREQ starts low through P51 bit0");
+  bus.advance_peripherals(16600u);
+  expect((bus.read8(0x00300022u) & 0x01u) != 0u,
+         "VS1003 DREQ drives P51 bit0 high after reset initialization");
+
+  bus_vs1003_sci_write(bus, c33::vs1003::Device::kSciVol, 0x3030u);
+  expect((bus.read8(0x00300022u) & 0x01u) == 0u,
+         "VS1003 SCI writes drive DREQ low through P51 bit0 while busy");
+  bus.advance_peripherals(2100u);
+  expect((bus.read8(0x00300022u) & 0x01u) != 0u,
+         "VS1003 DREQ returns high through P51 bit0 after the SCI busy period");
+  expect(bus_vs1003_sci_read(bus, c33::vs1003::Device::kSciVol) == 0x3030u,
+         "VS1003 bus bridge writes and reads SCI registers");
+
+  bus.write8(0x00300020u, 0x02u);
+  for (const auto value : {0xffu, 0xfbu, 0x90u, 0x64u}) {
+    bus.write8(0x003a0002u, static_cast<std::uint8_t>(value));
+  }
+  expect(bus_vs1003_sci_read(bus, c33::vs1003::Device::kSciHdat1) == 0xfffbu,
+         "VS1003 bus bridge feeds SDI bytes into MP3 header detection");
+  expect(bus_vs1003_sci_read(bus, c33::vs1003::Device::kSciHdat0) == 0x9064u,
+         "VS1003 bus bridge exposes MP3 header details through SCI");
+  expect(bus.vs1003_audio_stream_bytes_pending() == 4u,
+         "VS1003 bus bridge preserves accepted SDI stream bytes for host playback");
+  const auto stream = bus.take_vs1003_audio_stream_bytes();
+  expect(stream.size() == 4u && stream[0] == 0xffu && stream[1] == 0xfbu &&
+             stream[2] == 0x90u && stream[3] == 0x64u,
+         "VS1003 bus bridge drains standard stream bytes for host playback");
+
+  for (std::size_t index = 0; index < 4096u; ++index) {
+    bus.write8(0x003a0002u, static_cast<std::uint8_t>(index));
+  }
+  expect(bus.vs1003_sdi_bytes_dropped() == 0u,
+         "VS1003 SPI wire timing prevents zero-time SDI bursts from overflowing its FIFO");
+  expect(bus.vs1003_sdi_bytes_accepted() == 4100u &&
+             bus.vs1003_audio_stream_bytes_pending() == 4096u,
+         "VS1003 bus bridge preserves a stream larger than the physical FIFO end to end");
+}
+
 void test_basic_disasm_labels_traceable_opcodes() {
   expect(c33::disassemble_basic(class3(0b1011, 1, 1)) == "ld.w %r1,0x1", "disasm names ld.w imm6");
   expect(c33::disassemble_basic(class1(0b11100, 2, 1)) == "ld.w [%r1],%r2", "disasm names register store");
@@ -2731,11 +3389,20 @@ int main() {
   test_external_interrupt_waits_for_ie_and_higher_priority();
   test_external_interrupt_selects_lowest_vector_when_levels_tie();
   test_interrupt_flags_and_timer16_request();
+  test_os_tick_timer5_compare_b_request();
+  test_timer16_compare_b_wrap_suppresses_later_compare_a();
+  test_gui_timer2_compare_b_request();
   test_sleep_wakeup_does_not_advance_internal_timers();
+  test_clock_timer_calendar_registers_advance_from_firmware_seed();
   test_timer_interrupt_wakes_halted_cpu();
   test_key_input_transition_interrupt_request();
+  test_key_matrix_input_interrupt_request_is_immediate();
+  test_key_matrix_interrupt_comparator_samples_without_cpu_port_read();
   test_sleep_wakeup_reasserts_held_key_level();
   test_key_matrix_scan_row_drives_active_low_columns();
+  test_key_matrix_p0_high_column_4_raises_port_input_interrupt();
+  test_key_matrix_p0_high_column_6_raises_port_input_interrupt();
+  test_key_matrix_any_key_drives_k6_wake_low();
   test_input_ports_read_external_high_when_configured_as_inputs();
   test_itc_enable_registers_mask_reserved_bits();
   test_ad_converter_software_conversion_sets_flags_and_result();
@@ -2747,14 +3414,20 @@ int main() {
   test_conditional_relative_branch();
   test_cmp_jrlt_copy_loop_exits_on_equal_addresses();
   test_conditional_branch_condition_matrix();
+  test_extended_cmp_jrle_falls_through_for_greater_value();
+  test_extended_cmp_jrle_branches_for_smaller_value();
+  test_register_move_delay_slot_preserves_cmp_flags_for_following_branch();
   test_delayed_conditional_branch_taken_executes_slot();
   test_delayed_conditional_branch_not_taken_executes_slot();
   test_delayed_relative_call_returns_after_slot();
   test_pushn_popn_roundtrip();
+  test_class0_low_kind_aliases();
   test_single_push_pop_special_and_macclr();
   test_bus_boundary_does_not_wrap();
   test_unknown_access_log_limit();
   test_minimal_nand_large_page_protocol();
+  test_nand_internal_copyback_copies_page_cache();
+  test_nand_dirty_ranges_cover_program_copyback_and_erase();
   test_nand_ecc_generator_8bit_512_byte_mode();
   test_minimal_sdram_initial_register();
   test_area0_internal_ram_mirror();
@@ -2770,6 +3443,11 @@ int main() {
   test_idma_software_successive_transfer();
   test_lcdc_frame_idma_channel43_transfer();
   test_minimal_bus_arbiter_register_window();
+  test_vs1003_device_dreq_and_mp3_header_state();
+  test_vs1003_sdi_test_commands_are_control_not_audio();
+  test_vs1003_wav_header_state_stream_end_and_flow_control();
+  test_vs1003_wram_and_additional_stream_identification();
+  test_vs1003_bus_bridge_sci_sdi_and_dreq();
   test_basic_disasm_labels_traceable_opcodes();
   std::cout << "PASS\n";
   return 0;

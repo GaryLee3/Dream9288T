@@ -2,6 +2,12 @@
 
 [中文说明 / Chinese README](README.zh-CN.md)
 
+Detailed bring-up notes:
+
+- [9288T / Epson S1C33 emulator bring-up notes](docs/9288t-emulator-bringup.en.md)
+- [9288T keyboard matrix](docs/keyboard_matrix_9288T.md)
+- [9288T FAT16 user filesystem (Chinese)](docs/fat16-user-filesystem.zh-CN.md)
+
 Current milestone: a portable Epson S1C33000 / C33 CPU interpreter with the
 documented GNU33 mnemonic set implemented and dynamically covered.
 
@@ -109,6 +115,13 @@ Current verified state:
   SDRAM self-refresh `SELEN/SELDO` asserted, and optional LCDC BMP output. The
   current real dump configures a 240x160 panel. It enables `c33emu
   --trace-tail 64` so the saved JSON records the final executed instructions.
+- `tools\nand\run_key_wake_smoke.ps1` continues from that boot-idle milestone
+  by injecting a K1/key-matrix wake while peripherals are advancing. It verifies
+  the emulator leaves the initial `PC=0x00000058` HALT2 idle, runs the low-RAM
+  sleep wake path, exercises the framed NAND byte-copy skip at `0x0000094a`,
+  and remains `faulted=false` with no unknown accesses. On the current dump, a
+  20,000,000-step smoke reaches `PC=0x0213994c`, `cycles=82265851`, and is
+  still running in SDRAM delay code.
 - `tools\nand\screen_preview.html` is a static LCDC preview window. Pair it
   with `tools\nand\run_lcdc_preview.ps1` or `--live-lcdc-bmp
   tools\nand\stage\live_lcdc.bmp 0 0 INTERVAL_STEPS` to watch the BMP while
@@ -364,7 +377,7 @@ Run the real NAND boot milestone smoke:
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tools\nand\run_real_nand_smoke.ps1 `
   -Emulator .\build-scoop\c33emu.exe `
-  -Dump D:\Projects\9288T\epson\K9F2G08U0B-PCB0_20230524_215003.bin `
+  -Dump D:\workspace\retro\bbk_9288T\K9F2G08U0B-PCB0_20230524_215003.bin `
   -OutJson .\tools\nand\stage\real_nand_smoke.json `
   -LcdcBmp .\tools\nand\stage\real_nand_lcdc_240x160.bmp `
   -LiveLcdcBmp .\tools\nand\stage\live_lcdc.bmp `
@@ -377,13 +390,25 @@ SDRAM self-refresh `0x3A0206` reads `0x028f`. LCDC snapshots show a nonblank
 240x160 4-level grayscale frame during the SDRAM-loaded loader path around 8M
 steps; the current 100M-step endpoint leaves the panel white.
 
+Run the post-idle key wake smoke:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\nand\run_key_wake_smoke.ps1 `
+  -Emulator .\build-scoop\c33emu.exe `
+  -Dump D:\workspace\retro\bbk_9288T\K9F2G08U0B-PCB0_20230524_215003.bin
+```
+
+Current result: `PC=0x0213994c`, `cycles=82265851`, `halted=false`,
+`faulted=false`, no unknown accesses. The smoke also verifies that the low-RAM
+sleep wake skip and framed NAND byte-copy skip were exercised.
+
 Open the static LCDC preview window:
 
 ```powershell
 start .\tools\nand\screen_preview.html
 powershell -ExecutionPolicy Bypass -File .\tools\nand\run_lcdc_preview.ps1 `
   -Emulator .\build-scoop\c33emu.exe `
-  -Dump D:\Projects\9288T\epson\K9F2G08U0B-PCB0_20230524_215003.bin `
+  -Dump D:\workspace\retro\bbk_9288T\K9F2G08U0B-PCB0_20230524_215003.bin `
   -OpenPreview
 ```
 
