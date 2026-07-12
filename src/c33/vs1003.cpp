@@ -20,6 +20,12 @@ constexpr std::uint64_t kSciWriteBusyClocks = 2100u;
 constexpr std::uint64_t kSdiDrainByteClocks = 1152u;
 constexpr std::uint64_t kDecodeSecondClocks = 48000000u;
 
+struct Mp3FrameInfo {
+  std::uint32_t bytes = 0;
+  std::uint32_t samples = 0;
+  std::uint32_t sample_rate = 0;
+};
+
 std::uint16_t mp3_audata(std::uint8_t version, std::uint8_t sample_index, std::uint8_t channel_mode) {
   static constexpr std::array<std::uint16_t, 3> kMpeg1Rates{44100u, 48000u, 32000u};
   static constexpr std::array<std::uint16_t, 3> kMpeg2Rates{22050u, 24000u, 16000u};
@@ -35,6 +41,65 @@ std::uint16_t mp3_audata(std::uint8_t version, std::uint8_t sample_index, std::u
   }
   const bool mono = channel_mode == 3u;
   return static_cast<std::uint16_t>((sample_rate & 0xfffeu) | (mono ? 0u : 1u));
+}
+
+std::uint32_t mp3_sample_rate(std::uint8_t version, std::uint8_t sample_index) {
+  const auto audata = mp3_audata(version, sample_index, 3u);
+  return static_cast<std::uint32_t>(audata & 0xfffeu);
+}
+
+std::uint16_t mp3_bitrate(std::uint8_t version, std::uint8_t layer, std::uint8_t index) {
+  static constexpr std::array<std::uint16_t, 16> kMpeg1Layer1{
+      0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 0};
+  static constexpr std::array<std::uint16_t, 16> kMpeg1Layer2{
+      0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 0};
+  static constexpr std::array<std::uint16_t, 16> kMpeg1Layer3{
+      0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0};
+  static constexpr std::array<std::uint16_t, 16> kMpeg2Layer1{
+      0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256, 0};
+  static constexpr std::array<std::uint16_t, 16> kMpeg2Layer23{
+      0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0};
+  if (index >= 16u) {
+    return 0;
+  }
+  if (version == 3u) {
+    return layer == 3u ? kMpeg1Layer1[index] : (layer == 2u ? kMpeg1Layer2[index] : kMpeg1Layer3[index]);
+  }
+  return layer == 3u ? kMpeg2Layer1[index] : kMpeg2Layer23[index];
+}
+
+bool parse_mp3_frame_header(const std::array<std::uint8_t, 4> &header, Mp3FrameInfo &info) {
+  const auto b0 = header[0];
+  const auto b1 = header[1];
+  const auto b2 = header[2];
+  if (b0 != 0xffu || (b1 & 0xe0u) != 0xe0u) {
+    return false;
+  }
+  const auto version = static_cast<std::uint8_t>((b1 >> 3u) & 0x03u);
+  const auto layer = static_cast<std::uint8_t>((b1 >> 1u) & 0x03u);
+  const auto bitrate_index = static_cast<std::uint8_t>((b2 >> 4u) & 0x0fu);
+  const auto sample_index = static_cast<std::uint8_t>((b2 >> 2u) & 0x03u);
+  if (version == 1u || layer == 0u || bitrate_index == 0u || bitrate_index == 0x0fu || sample_index == 3u) {
+    return false;
+  }
+  const auto bitrate = static_cast<std::uint32_t>(mp3_bitrate(version, layer, bitrate_index)) * 1000u;
+  const auto sample_rate = mp3_sample_rate(version, sample_index);
+  if (bitrate == 0 || sample_rate == 0) {
+    return false;
+  }
+  const auto padding = static_cast<std::uint32_t>((b2 >> 1u) & 0x01u);
+  if (layer == 3u) {
+    info.bytes = ((12u * bitrate / sample_rate) + padding) * 4u;
+    info.samples = 384u;
+  } else if (layer == 1u && version != 3u) {
+    info.bytes = 72u * bitrate / sample_rate + padding;
+    info.samples = 576u;
+  } else {
+    info.bytes = 144u * bitrate / sample_rate + padding;
+    info.samples = 1152u;
+  }
+  info.sample_rate = sample_rate;
+  return info.bytes >= header.size();
 }
 
 } // namespace
@@ -55,6 +120,16 @@ void Device::reset_registers() {
   pending_sdi_test_command_size_ = 0;
   stream_window_.fill(0);
   stream_window_size_ = 0;
+  mp3_frame_header_.fill(0);
+  mp3_frame_header_size_ = 0;
+  mp3_frame_bytes_remaining_ = 0;
+  mp3_frame_samples_ = 0;
+  mp3_frame_sample_rate_ = 0;
+  mp3_decoded_time_us_ = 0;
+  mp3_bitrate_kbps_ = 0;
+  sample_rate_hz_ = 0;
+  channel_count_ = 0;
+  id3_tag_bytes_ = 0;
 }
 
 void Device::reset() {
@@ -85,7 +160,7 @@ void Device::advance(std::uint64_t clocks) {
     sdi_fifo_.pop_front();
   }
 
-  if (stream_kind_ != StreamKind::None && clocks != 0) {
+  if (stream_kind_ != StreamKind::None && stream_kind_ != StreamKind::Mp3 && clocks != 0) {
     decoded_clock_accum_ += clocks;
     while (decoded_clock_accum_ >= kDecodeSecondClocks) {
       decoded_clock_accum_ -= kDecodeSecondClocks;
@@ -128,6 +203,9 @@ void Device::sci_write(std::uint8_t index, std::uint16_t value) {
     write_wram(value);
   } else {
     sci_regs_[index] = value;
+    if (index == kSciDecodeTime) {
+      mp3_decoded_time_us_ = static_cast<std::uint64_t>(value) * 1000000u;
+    }
   }
   busy_clocks_ = std::max<std::uint64_t>(busy_clocks_, kSciWriteBusyClocks);
   sci_regs_[kSciStatus] = kStatusBusy;
@@ -161,6 +239,7 @@ std::vector<std::uint8_t> Device::take_audio_stream_bytes(std::size_t max_bytes)
 void Device::append_audio_stream_byte(std::uint8_t value) {
   audio_stream_.push_back(value);
   detect_stream_byte(value);
+  track_mp3_frame_byte(value);
 }
 
 bool Device::sdi_tests_enabled() const {
@@ -295,6 +374,13 @@ void Device::detect_stream_byte(std::uint8_t value) {
     stream_window_.back() = value;
   }
 
+  if (stream_window_size_ == 10u && stream_window_[0] == 'I' && stream_window_[1] == 'D' &&
+      stream_window_[2] == '3' && (stream_window_[6] & 0x80u) == 0 && (stream_window_[7] & 0x80u) == 0 &&
+      (stream_window_[8] & 0x80u) == 0 && (stream_window_[9] & 0x80u) == 0) {
+    id3_tag_bytes_ = 10u + (static_cast<std::uint32_t>(stream_window_[6]) << 21u) +
+                     (static_cast<std::uint32_t>(stream_window_[7]) << 14u) +
+                     (static_cast<std::uint32_t>(stream_window_[8]) << 7u) + stream_window_[9];
+  }
   detect_mp3_header();
   if (stream_window_size_ >= 4u && stream_window_[0] == 'R' && stream_window_[1] == 'I' &&
       stream_window_[2] == 'F' && stream_window_[3] == 'F') {
@@ -311,6 +397,8 @@ void Device::detect_stream_byte(std::uint8_t value) {
           (static_cast<std::uint32_t>(stream_window_[26]) << 16u) |
           (static_cast<std::uint32_t>(stream_window_[27]) << 24u);
       if (sample_rate != 0 && sample_rate <= 0xffffu) {
+        sample_rate_hz_ = sample_rate;
+        channel_count_ = static_cast<std::uint8_t>(channels > 1u ? 2u : 1u);
         sci_regs_[kSciAudata] = static_cast<std::uint16_t>(
             (static_cast<std::uint16_t>(sample_rate) & 0xfffeu) | (channels > 1u ? 1u : 0u));
       }
@@ -352,8 +440,55 @@ void Device::detect_mp3_header() {
     sci_regs_[kSciHdat1] = static_cast<std::uint16_t>((static_cast<std::uint16_t>(b0) << 8u) | b1);
     sci_regs_[kSciHdat0] = static_cast<std::uint16_t>((static_cast<std::uint16_t>(b2) << 8u) | b3);
     sci_regs_[kSciAudata] = mp3_audata(version, sample_index, channel_mode);
+    mp3_bitrate_kbps_ = mp3_bitrate(version, layer, bitrate_index);
+    sample_rate_hz_ = mp3_sample_rate(version, sample_index);
+    channel_count_ = static_cast<std::uint8_t>(channel_mode == 3u ? 1u : 2u);
     return;
   }
+}
+
+void Device::track_mp3_frame_byte(std::uint8_t value) {
+  if (mp3_frame_bytes_remaining_ != 0) {
+    --mp3_frame_bytes_remaining_;
+    if (mp3_frame_bytes_remaining_ == 0) {
+      complete_mp3_frame();
+    }
+    return;
+  }
+
+  if (mp3_frame_header_size_ < mp3_frame_header_.size()) {
+    mp3_frame_header_[mp3_frame_header_size_++] = value;
+  }
+  if (mp3_frame_header_size_ < mp3_frame_header_.size()) {
+    return;
+  }
+
+  Mp3FrameInfo frame;
+  if (parse_mp3_frame_header(mp3_frame_header_, frame)) {
+    mp3_frame_header_size_ = 0;
+    mp3_frame_bytes_remaining_ = frame.bytes - static_cast<std::uint32_t>(mp3_frame_header_.size());
+    mp3_frame_samples_ = frame.samples;
+    mp3_frame_sample_rate_ = frame.sample_rate;
+    if (mp3_frame_bytes_remaining_ == 0) {
+      complete_mp3_frame();
+    }
+    return;
+  }
+
+  std::move(mp3_frame_header_.begin() + 1, mp3_frame_header_.end(), mp3_frame_header_.begin());
+  mp3_frame_header_size_ = static_cast<std::uint8_t>(mp3_frame_header_.size() - 1u);
+}
+
+void Device::complete_mp3_frame() {
+  if (mp3_frame_samples_ == 0 || mp3_frame_sample_rate_ == 0) {
+    return;
+  }
+  mp3_decoded_time_us_ +=
+      static_cast<std::uint64_t>(mp3_frame_samples_) * 1000000u / mp3_frame_sample_rate_;
+  sci_regs_[kSciDecodeTime] = static_cast<std::uint16_t>(
+      std::min<std::uint64_t>(mp3_decoded_time_us_ / 1000000u, 0xffffu));
+  mp3_frame_samples_ = 0;
+  mp3_frame_sample_rate_ = 0;
 }
 
 void Device::set_stream_kind(StreamKind kind) {

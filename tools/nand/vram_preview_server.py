@@ -13,8 +13,24 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
+import webbrowser
 from pathlib import Path
+
+try:
+    from .fat16_nand import (
+        DEFAULT_BOOT_OFFSET,
+        Fat16Volume,
+        FatError,
+        SamsungFtlNand,
+        inspect_mp3_payload,
+    )
+except ImportError:
+    script_dir = str(Path(__file__).resolve().parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    from fat16_nand import DEFAULT_BOOT_OFFSET, Fat16Volume, FatError, SamsungFtlNand, inspect_mp3_payload
 
 try:
     import winsound
@@ -35,12 +51,20 @@ DEVICE_PROFILES = {
     },
 }
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SCRIPT_DIR.parent.parent
-SOURCE_STAGE_DIR = SCRIPT_DIR / "stage"
-DEFAULT_STAGE_DIR = SCRIPT_DIR / "stage_runtime"
+FROZEN = bool(getattr(sys, "frozen", False))
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)).resolve()
+RUNTIME_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent.parent
+SCRIPT_DIR = BUNDLE_DIR if FROZEN else Path(__file__).resolve().parent
+REPO_ROOT = RUNTIME_DIR
+SOURCE_STAGE_DIR = (RUNTIME_DIR / "data") if FROZEN else (SCRIPT_DIR / "stage")
+APP_DATA_ROOT = Path(os.environ.get(
+    "LOCALAPPDATA",
+    str(Path.home() / "AppData" / "Local"),
+)) / "Dream9288T"
+DEFAULT_STAGE_DIR = (APP_DATA_ROOT / "data") if FROZEN else (SCRIPT_DIR / "stage_runtime")
 STAGE_DIR = Path(os.environ.get("DREAM9288T_PREVIEW_STAGE_DIR", str(DEFAULT_STAGE_DIR))).resolve()
 EMULATOR_CANDIDATES = [
+    RUNTIME_DIR / "c33emu.exe",
     REPO_ROOT / "build-zig" / "c33emu.exe",
     REPO_ROOT / "build-run" / "c33emu.exe",
     REPO_ROOT / "build-codex" / "Release" / "c33emu.exe",
@@ -188,8 +212,9 @@ PREVIEW_DEBUG_OUTPUT = (
     os.environ.get("DREAM9288T_PREVIEW_DEBUG_OUTPUT", "").strip().lower() in TRUE_ENV_VALUES
 )
 PREVIEW_NAND_TRACE_LOG = os.environ.get("DREAM9288T_NAND_TRACE_LOG", "").strip()
+JIT_ENABLED = os.environ.get("DREAM9288T_JIT", "1").strip().lower() not in FALSE_ENV_VALUES
 BROWSER_VS1003_AUDIO_ENABLED = (
-    os.environ.get("DREAM9288T_BROWSER_VS1003_AUDIO", "").strip().lower() in TRUE_ENV_VALUES
+    os.environ.get("DREAM9288T_BROWSER_VS1003_AUDIO", "1" if FROZEN else "").strip().lower() in TRUE_ENV_VALUES
 )
 HOST_VS1003_STREAM_PLAYBACK_ENABLED = (
     os.environ.get("DREAM9288T_HOST_VS1003_STREAM_PLAYBACK", "").strip().lower() in TRUE_ENV_VALUES
@@ -200,7 +225,7 @@ VS1003_AUDIO_STDOUT_ENABLED = (
     or HOST_VS1003_STREAM_PLAYBACK_ENABLED
 )
 AUTO_CLEAR_9288T_BOOT_PROMPT = (
-    os.environ.get("DREAM9288T_AUTO_CLEAR_BOOT_PROMPT", "1").strip().lower() not in FALSE_ENV_VALUES
+    os.environ.get("DREAM9288T_AUTO_CLEAR_BOOT_PROMPT", "0").strip().lower() in TRUE_ENV_VALUES
 )
 FILTER_PLACEHOLDER_VS1003_WAV = (
     os.environ.get("DREAM9288T_FILTER_PLACEHOLDER_VS1003_WAV", "1").strip().lower() not in FALSE_ENV_VALUES
@@ -239,6 +264,7 @@ RAW_FRAME_WS_SLOW_SEND_US = int(RAW_FRAME_WS_SEND_TIMEOUT_S * 1_000_000)
 raw_frame_cache_lock = threading.Lock()
 raw_frame_condition = threading.Condition(raw_frame_cache_lock)
 raw_frame_cache = {
+    "format": "rgb24",
     "width": 0,
     "height": 0,
     "frame": 0,
@@ -272,6 +298,10 @@ raw_frame_ws_metrics = {
     "lastSlowClientCloseUs": 0,
     "lastError": "",
 }
+PREVIEW_SESSION_LEASE_US = 6_000_000
+preview_session_lock = threading.Lock()
+preview_session_id = ""
+preview_session_last_seen_us = 0
 audio_ws_metrics = {
     "enabled": False,
     "clients": 0,
@@ -375,6 +405,28 @@ MODE_CONFIG = {
 
 process = None
 process_lock = threading.Lock()
+app_window_process = None
+app_mutex_handle = None
+fat16_lock = threading.Lock()
+trash_index_lock = threading.Lock()
+TRASH_DIRECTORY = "/回收站"
+TRASH_INDEX = STAGE_DIR / "fat16_trash_index.json"
+device_state_lock = threading.Lock()
+device_state = {
+    "powered": True,
+    "lightOn": True,
+    "brightness": 100,
+    "batteryPercent": 100,
+    "charging": False,
+    "externalPower": False,
+    "updatedUs": 0,
+}
+fat16_cache = {
+    "signature": None,
+    "volume": None,
+}
+FAT16_MAX_UPLOAD_BYTES = int(os.environ.get("DREAM9288T_FAT16_MAX_UPLOAD_BYTES", str(128 * 1024 * 1024)))
+FAT16_MAX_BATCH_FILES = 256
 boot_prompt_auto_clear_lock = threading.Lock()
 boot_prompt_auto_clear_metrics = {
     "enabled": False,
@@ -389,6 +441,35 @@ boot_prompt_auto_clear_metrics = {
 
 def current_device_profile():
     return DEVICE_PROFILES.get(DEVICE_PROFILE, DEVICE_PROFILES["9288T"])
+
+
+def device_state_payload():
+    with device_state_lock:
+        return {"ok": True, "profile": DEVICE_PROFILE, **device_state}
+
+
+def update_device_state(fields):
+    def parse_bool(name, default):
+        values = fields.get(name)
+        if not values:
+            return default
+        return values[0].strip().lower() in TRUE_ENV_VALUES
+
+    with device_state_lock:
+        if "powered" in fields:
+            device_state["powered"] = parse_bool("powered", device_state["powered"])
+        if "lightOn" in fields:
+            device_state["lightOn"] = parse_bool("lightOn", device_state["lightOn"])
+        if "charging" in fields:
+            device_state["charging"] = parse_bool("charging", device_state["charging"])
+        if "externalPower" in fields:
+            device_state["externalPower"] = parse_bool("externalPower", device_state["externalPower"])
+        if "brightness" in fields:
+            device_state["brightness"] = max(10, min(150, int(fields["brightness"][0])))
+        if "batteryPercent" in fields:
+            device_state["batteryPercent"] = max(0, min(100, int(fields["batteryPercent"][0])))
+        device_state["updatedUs"] = time.time_ns() // 1000
+        return {"ok": True, "profile": DEVICE_PROFILE, **device_state}
 
 
 def boot_prompt_auto_clear_enabled():
@@ -528,13 +609,15 @@ def raw_frame_snapshot():
     with raw_frame_condition:
         if not raw_frame_cache["data"]:
             return None
-        return {
+        frame = {
+            "format": raw_frame_cache.get("format", "rgb24"),
             "width": raw_frame_cache["width"],
             "height": raw_frame_cache["height"],
             "count": raw_frame_cache["count"],
             "generation": raw_frame_cache["generation"],
             "data": raw_frame_cache["data"],
         }
+    return raw_frame_as_rgb(frame)
 
 
 def wait_for_9288t_boot_prompt_to_clear(timeout=1.2):
@@ -610,6 +693,7 @@ def auto_clear_9288t_boot_prompt_worker(proc):
             if raw_frame_cache["count"] <= last_count or not raw_frame_cache["data"]:
                 continue
             frame = {
+                "format": raw_frame_cache.get("format", "rgb24"),
                 "width": raw_frame_cache["width"],
                 "height": raw_frame_cache["height"],
                 "count": raw_frame_cache["count"],
@@ -617,6 +701,7 @@ def auto_clear_9288t_boot_prompt_worker(proc):
                 "data": raw_frame_cache["data"],
             }
             last_count = raw_frame_cache["count"]
+        frame = raw_frame_as_rgb(frame)
         matched, score = frame_looks_like_9288t_boot_prompt(frame)
         note_boot_prompt_auto_clear(score=score)
         if not matched:
@@ -1232,6 +1317,267 @@ def write_redirect_response(handler, location):
     handler.end_headers()
 
 
+def update_preview_session(session_id, action):
+    global preview_session_id, preview_session_last_seen_us
+    session_id = str(session_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,96}", session_id):
+        return 400, {"ok": False, "error": "invalid preview session id"}
+    now_us = time.time_ns() // 1000
+    with preview_session_lock:
+        if preview_session_id and now_us - preview_session_last_seen_us > PREVIEW_SESSION_LEASE_US:
+            preview_session_id = ""
+            preview_session_last_seen_us = 0
+        if action == "claim":
+            if preview_session_id and preview_session_id != session_id:
+                return 409, {"ok": False, "busy": True, "error": "another preview page is already active"}
+            preview_session_id = session_id
+            preview_session_last_seen_us = now_us
+            return 200, {"ok": True, "leaseMs": PREVIEW_SESSION_LEASE_US // 1000}
+        if action == "heartbeat":
+            if preview_session_id != session_id:
+                return 409, {"ok": False, "busy": True, "error": "preview session is no longer active"}
+            preview_session_last_seen_us = now_us
+            return 200, {"ok": True, "leaseMs": PREVIEW_SESSION_LEASE_US // 1000}
+        if action == "release":
+            if preview_session_id == session_id:
+                preview_session_id = ""
+                preview_session_last_seen_us = 0
+            return 200, {"ok": True}
+    return 400, {"ok": False, "error": "unsupported preview session action"}
+
+
+def normalize_fat16_path(path):
+    parts = []
+    for part in str(path or "/").replace("\\", "/").split("/"):
+        if not part or part == ".":
+            continue
+        if part == "..":
+            if parts:
+                parts.pop()
+            continue
+        if "\x00" in part:
+            raise FatError("path contains a null byte")
+        parts.append(part)
+    return "/" + "/".join(parts)
+
+
+def fat16_volume(force=False):
+    signature = (NAND.stat().st_mtime_ns, NAND.stat().st_size)
+    if not force and fat16_cache["signature"] == signature and fat16_cache["volume"] is not None:
+        return fat16_cache["volume"]
+    volume = Fat16Volume(SamsungFtlNand(NAND), DEFAULT_BOOT_OFFSET)
+    fat16_cache["signature"] = signature
+    fat16_cache["volume"] = volume
+    return volume
+
+
+def invalidate_fat16_cache():
+    fat16_cache["signature"] = None
+    fat16_cache["volume"] = None
+
+
+def fat16_list_payload(path):
+    path = normalize_fat16_path(path)
+    with fat16_lock:
+        volume = fat16_volume()
+        entries = volume.list_directory(path)
+        info = volume.info()
+    if path.casefold() == TRASH_DIRECTORY.casefold():
+        trash_index = load_trash_index()
+        for entry in entries:
+            metadata = trash_index.get(normalize_fat16_path(entry["path"]).casefold())
+            if metadata:
+                entry["originalPath"] = metadata.get("originalPath", "")
+                entry["deletedUs"] = metadata.get("deletedUs", 0)
+    return {
+        "ok": True,
+        "path": path,
+        "entries": entries,
+        "capacity": {
+            "bytes": info["clusters"] * info["clusterBytes"],
+            "freeBytes": info["freeBytes"],
+            "usedBytes": info["clusters"] * info["clusterBytes"] - info["freeBytes"],
+            "clusterBytes": info["clusterBytes"],
+        },
+        "writable": not NAND_READ_ONLY,
+    }
+
+
+def fat16_read_file(path):
+    path = normalize_fat16_path(path)
+    with fat16_lock:
+        payload = fat16_volume().read_file(path)
+    return path, payload
+
+
+def load_trash_index():
+    with trash_index_lock:
+        try:
+            payload = json.loads(TRASH_INDEX.read_text(encoding="utf-8"))
+            return payload if isinstance(payload, dict) else {}
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return {}
+
+
+def save_trash_index(index):
+    with trash_index_lock:
+        TRASH_INDEX.parent.mkdir(parents=True, exist_ok=True)
+        temporary = TRASH_INDEX.with_suffix(".tmp")
+        temporary.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(temporary, TRASH_INDEX)
+
+
+def unique_fat16_destination(volume, directory, name):
+    stem, extension = os.path.splitext(name)
+    candidate = name
+    counter = 1
+    while True:
+        try:
+            volume.resolve_record(f"{directory}/{candidate}")
+        except FatError:
+            return normalize_fat16_path(f"{directory}/{candidate}")
+        candidate = f"{stem} ({counter}){extension}"
+        counter += 1
+
+
+def move_to_trash(path):
+    path = normalize_fat16_path(path)
+    if path == "/" or path.casefold() == TRASH_DIRECTORY.casefold():
+        raise FatError("this path cannot be moved to the recycle bin")
+
+    def operation(volume):
+        try:
+            volume.resolve_directory(TRASH_DIRECTORY)
+        except FatError:
+            volume.create_directory(TRASH_DIRECTORY)
+        name = path.rsplit("/", 1)[-1]
+        destination = unique_fat16_destination(volume, TRASH_DIRECTORY, name)
+        result = volume.move(path, destination)
+        return {**result, "trashed": True, "originalPath": path}
+
+    payload = mutate_fat16(operation)
+    destination = payload["result"]["destination"]
+    index = load_trash_index()
+    index[destination.casefold()] = {
+        "trashPath": destination,
+        "originalPath": path,
+        "deletedUs": time.time_ns() // 1000,
+    }
+    save_trash_index(index)
+    return payload
+
+
+def restore_from_trash(path):
+    path = normalize_fat16_path(path)
+    index = load_trash_index()
+    record = index.get(path.casefold())
+    if not record:
+        raise FatError("recycle-bin origin metadata was not found")
+    original = normalize_fat16_path(record["originalPath"])
+    payload = mutate_fat16(lambda volume: volume.move(path, original))
+    index.pop(path.casefold(), None)
+    save_trash_index(index)
+    payload["result"]["restored"] = True
+    return payload
+
+
+def mutate_fat16(operation):
+    if NAND_READ_ONLY:
+        raise FatError("runtime NAND is read-only")
+    started = time.monotonic()
+    restarted = False
+    pid = None
+    transaction_id = f"{time.time_ns():x}"
+    backup_path = STAGE_DIR / f"fat16-transaction-{transaction_id}.bak"
+    with fat16_lock:
+        with process_lock:
+            was_running = process is not None and process.poll() is None
+            if was_running:
+                stop_emulator()
+            try:
+                shutil.copyfile(NAND, backup_path)
+                volume = fat16_volume(force=True)
+                result = operation(volume)
+                invalidate_fat16_cache()
+                backup_path.unlink(missing_ok=True)
+            except Exception:
+                invalidate_fat16_cache()
+                if backup_path.exists():
+                    os.replace(backup_path, NAND)
+                raise
+            finally:
+                backup_path.unlink(missing_ok=True)
+                if was_running:
+                    start_emulator()
+                    restarted = True
+                    pid = process.pid
+    return {
+        "ok": True,
+        "result": result,
+        "restarted": restarted,
+        "pid": pid,
+        "transactionId": transaction_id,
+        "rolledBack": False,
+        "elapsedMs": round((time.monotonic() - started) * 1000.0, 3),
+    }
+
+
+def read_request_body(handler, maximum):
+    try:
+        length = int(handler.headers.get("Content-Length", "0"))
+    except ValueError as exc:
+        raise FatError("invalid Content-Length") from exc
+    if length < 0 or length > maximum:
+        raise FatError(f"request body exceeds {maximum} bytes")
+    payload = handler.rfile.read(length)
+    if len(payload) != length:
+        raise FatError("request body ended early")
+    return payload
+
+
+def read_form_fields(handler, maximum=64 * 1024):
+    payload = read_request_body(handler, maximum)
+    return urllib.parse.parse_qs(payload.decode("utf-8", "strict"), keep_blank_values=True)
+
+
+def read_batch_upload(handler):
+    payload = read_request_body(handler, FAT16_MAX_UPLOAD_BYTES + 1024 * 1024)
+    if len(payload) < 4:
+        raise FatError("batch upload header is missing")
+    header_size = struct.unpack_from("<I", payload, 0)[0]
+    if header_size == 0 or header_size > 1024 * 1024 or 4 + header_size > len(payload):
+        raise FatError("batch upload header is invalid")
+    try:
+        header = json.loads(payload[4:4 + header_size].decode("utf-8", "strict"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise FatError("batch upload manifest is invalid") from exc
+    files = header.get("files") if isinstance(header, dict) else None
+    directory = normalize_fat16_path(header.get("directory", "/")) if isinstance(header, dict) else "/"
+    if not isinstance(files, list) or not files or len(files) > FAT16_MAX_BATCH_FILES:
+        raise FatError(f"batch upload requires 1 to {FAT16_MAX_BATCH_FILES} files")
+    position = 4 + header_size
+    result = []
+    for item in files:
+        if not isinstance(item, dict):
+            raise FatError("batch upload file entry is invalid")
+        name = str(item.get("name", "")).strip()
+        size = int(item.get("size", -1))
+        if not name or any(ch in name for ch in "/\\") or size < 0 or position + size > len(payload):
+            raise FatError("batch upload filename or size is invalid")
+        result.append((name, payload[position:position + size]))
+        position += size
+    if position != len(payload):
+        raise FatError("batch upload contains trailing bytes")
+    return directory, result
+
+
+def write_fat16_error(handler, exc):
+    status = 409 if NAND_READ_ONLY else 400
+    if isinstance(exc, FileNotFoundError):
+        status = 404
+    write_json_response(handler, status, {"ok": False, "error": str(exc)})
+
+
 def status_js_is_complete(data):
     stripped = data.strip()
     return data.startswith(b"window.C33EMU_STATUS =") and stripped.endswith(b"};")
@@ -1315,7 +1661,7 @@ def read_exact(stream, size):
     return b"".join(chunks)
 
 
-STDOUT_STREAM_MAGICS = (b"C3RF", b"C3AU")
+STDOUT_STREAM_MAGICS = (b"C3RF", b"C3P2", b"C3AU")
 
 
 def read_stdout_stream_magic(stream):
@@ -1357,9 +1703,10 @@ def stdout_stream_reader(proc):
         header_rest = read_exact(stream, 16)
         if header_rest is None:
             return
-        if magic == b"C3RF":
+        if magic in (b"C3RF", b"C3P2"):
             width, height, frame, payload_len = struct.unpack("<HHQI", header_rest)
-            expected_len = width * height * 3
+            frame_format = "gray2" if magic == b"C3P2" else "rgb24"
+            expected_len = (width * height + 3) // 4 if frame_format == "gray2" else width * height * 3
             if width == 0 or height == 0 or payload_len != expected_len or payload_len > 8 * 1024 * 1024:
                 with raw_frame_cache_lock:
                     raw_frame_cache["last_error"] = "bad raw frame size"
@@ -1385,6 +1732,7 @@ def stdout_stream_reader(proc):
                     if gap_us > FRAME_GAP_JANK_US:
                         late_count += 1
                 raw_frame_cache = {
+                    "format": frame_format,
                     "width": width,
                     "height": height,
                     "frame": frame,
@@ -1472,6 +1820,7 @@ def reset_preview_runtime_state():
     with raw_frame_condition:
         next_generation = int(raw_frame_cache.get("generation") or 0) + 1
         raw_frame_cache = {
+            "format": "rgb24",
             "width": 0,
             "height": 0,
             "frame": 0,
@@ -1591,6 +1940,7 @@ def read_raw_frame_cached():
             error = raw_frame_cache["last_error"] or "raw frame unavailable"
             raise OSError(error)
         return {
+            "format": raw_frame_cache.get("format", "rgb24"),
             "width": raw_frame_cache["width"],
             "height": raw_frame_cache["height"],
             "frame": raw_frame_cache["frame"],
@@ -1599,6 +1949,29 @@ def read_raw_frame_cached():
             "count": raw_frame_cache["count"],
             "data": data,
         }
+
+
+def packed_2bpp_to_rgb(data, width, height):
+    pixel_count = int(width) * int(height)
+    expected = (pixel_count + 3) // 4
+    if len(data) != expected:
+        raise OSError("packed 2bpp frame has an invalid size")
+    rgb = bytearray(pixel_count * 3)
+    for pixel in range(pixel_count):
+        value = (data[pixel // 4] >> (6 - (pixel & 3) * 2)) & 0x03
+        gray = value * 85
+        target = pixel * 3
+        rgb[target:target + 3] = bytes((gray, gray, gray))
+    return bytes(rgb)
+
+
+def raw_frame_as_rgb(frame):
+    if frame.get("format") == "gray2":
+        converted = dict(frame)
+        converted["format"] = "rgb24"
+        converted["data"] = packed_2bpp_to_rgb(frame["data"], frame["width"], frame["height"])
+        return converted
+    return frame
 
 
 def websocket_accept_key(client_key):
@@ -2059,6 +2432,23 @@ def send_input_payload(payload):
             return False
 
 
+def send_host_command(command):
+    cfg = MODE_CONFIG[MODE]
+    if not cfg["stdin_input"]:
+        return False
+    payload = (str(command).strip() + "\n").encode("ascii", "strict")
+    with input_write_lock:
+        proc = process
+        if proc is None or proc.poll() is not None or proc.stdin is None:
+            return False
+        try:
+            proc.stdin.write(payload)
+            proc.stdin.flush()
+            return True
+        except (OSError, ValueError):
+            return False
+
+
 def metrics_payload():
     now = time.monotonic()
     cfg = MODE_CONFIG[MODE]
@@ -2066,6 +2456,7 @@ def metrics_payload():
     with raw_frame_cache_lock:
         raw_frame = {
             "enabled": cfg["raw_frame_stdout"],
+            "format": raw_frame_cache.get("format", "rgb24"),
             "width": raw_frame_cache["width"],
             "height": raw_frame_cache["height"],
             "frame": raw_frame_cache["frame"],
@@ -2233,7 +2624,8 @@ def mark_emulator_exited(pid, returncode):
 
 def monitor_emulator(proc):
     returncode = proc.wait()
-    mark_emulator_exited(proc.pid, returncode)
+    if process is proc:
+        mark_emulator_exited(proc.pid, returncode)
 
 
 def build_emu_args():
@@ -2256,10 +2648,12 @@ def build_emu_args():
         "--live-status-js", str(STATUS_JS), str(cfg["status_interval"]),
         "--uart-log", str(UART_LOG),
     ]
+    if JIT_ENABLED:
+        args.append("--jit")
     if cfg["file_input"]:
         args.extend(["--live-input-file", str(LIVE_INPUT), str(cfg["input_interval"])])
     if cfg["raw_frame_stdout"]:
-        args.extend(["--live-lcdc-rgb-stdout", str(cfg["lcdc_interval"])])
+        args.extend(["--live-lcdc-2bpp-stdout", str(cfg["lcdc_interval"])])
         if VS1003_AUDIO_STDOUT_ENABLED:
             args.append("--live-vs1003-audio-stdout")
     else:
@@ -2335,7 +2729,7 @@ def start_emulator():
     stderr = open(STAGE_DIR / "kernel_bin_live_vram_stderr.log", "wb")
     flags = 0
     if os.name == "nt":
-        flags = subprocess.CREATE_NO_WINDOW
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.ABOVE_NORMAL_PRIORITY_CLASS
     env = os.environ.copy()
     if PREVIEW_DEBUG_OUTPUT:
         env["C33_KEY_DIAG_LOG"] = str(KEY_DIAG_LOG)
@@ -2345,6 +2739,7 @@ def start_emulator():
         env.pop("C33_IO_DIAG_LOG", None)
     env["C33_PREVIEW_MODE"] = MODE
     env["C33_REALTIME_PERIPHERALS"] = "1" if cfg["realtime_peripherals"] else "0"
+    env["C33_LIVE_STATUS_ON_DEMAND"] = "1" if MODE == "interactive" else "0"
     process = subprocess.Popen(
         [str(EMULATOR), *build_emu_args()],
         cwd=str(REPO_ROOT),
@@ -2374,12 +2769,21 @@ def stop_emulator():
     if process is None:
         return
     if process.poll() is None:
-        process.terminate()
+        if process.stdin is not None:
+            try:
+                process.stdin.write(b"host:shutdown\n")
+                process.stdin.flush()
+            except OSError:
+                pass
         try:
-            process.wait(timeout=3)
+            process.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=3)
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
     process = None
 
 
@@ -2405,6 +2809,33 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == "/metrics":
             write_json_response(self, 200, metrics_payload())
             return
+        if parsed.path == "/api/device/state":
+            write_json_response(self, 200, device_state_payload())
+            return
+        if parsed.path == "/api/fs/list":
+            try:
+                fields = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+                path = fields.get("path", ["/"])[0]
+                write_json_response(self, 200, fat16_list_payload(path))
+            except (FatError, OSError, ValueError) as exc:
+                write_fat16_error(self, exc)
+            return
+        if parsed.path == "/api/fs/download":
+            try:
+                fields = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+                path, data = fat16_read_file(fields.get("path", [""])[0])
+                filename = path.rsplit("/", 1)[-1] or "download.bin"
+                fallback = re.sub(r"[^A-Za-z0-9._-]", "_", filename) or "download.bin"
+                encoded = urllib.parse.quote(filename, safe="")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (FatError, OSError, ValueError) as exc:
+                write_fat16_error(self, exc)
+            return
         if parsed.path == "/frame.ws":
             serve_raw_frame_websocket(self)
             return
@@ -2417,6 +2848,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if parsed.path in ("/frame.rgb", "/frame.raw"):
             try:
                 frame = read_raw_frame_cached()
+                if parsed.path == "/frame.rgb":
+                    frame = raw_frame_as_rgb(frame)
                 data = frame["data"]
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
@@ -2427,6 +2860,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self.send_header("X-Dream-Frame-Number", str(frame["frame"]))
                 self.send_header("X-Dream-Frame-Generation", str(frame["generation"]))
                 self.send_header("X-Dream-Frame-Received-Us", str(frame["received_us"]))
+                self.send_header("X-Dream-Frame-Format", str(frame.get("format", "rgb24")))
                 self.end_headers()
                 self.wfile.write(data)
             except OSError as exc:
@@ -2467,7 +2901,104 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_POST(self):
         global input_release_timer, tap_id
-        if self.path == "/reset":
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/preview/session":
+            try:
+                length = min(4096, max(0, int(self.headers.get("Content-Length", "0"))))
+                payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                status_code, result = update_preview_session(payload.get("session"), payload.get("action"))
+                write_json_response(self, status_code, result)
+            except (json.JSONDecodeError, OSError, UnicodeError, ValueError) as exc:
+                write_json_response(self, 400, {"ok": False, "error": str(exc)})
+            return
+        if parsed.path == "/api/device/state":
+            try:
+                write_json_response(self, 200, update_device_state(read_form_fields(self)))
+            except (OSError, UnicodeError, ValueError) as exc:
+                write_json_response(self, 400, {"ok": False, "error": str(exc)})
+            return
+        if parsed.path == "/api/live-status":
+            try:
+                fields = read_form_fields(self)
+                enabled = fields.get("enabled", ["0"])[0].strip().lower() in TRUE_ENV_VALUES
+                sent = send_host_command("host:status:on" if enabled else "host:status:off")
+                write_json_response(self, 200 if sent else 503, {"ok": sent, "enabled": enabled})
+            except (OSError, UnicodeError, ValueError) as exc:
+                write_json_response(self, 400, {"ok": False, "error": str(exc)})
+            return
+        if parsed.path == "/api/fs/upload":
+            try:
+                fields = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+                destination = normalize_fat16_path(fields.get("path", [""])[0])
+                if destination == "/":
+                    raise FatError("upload destination filename is required")
+                payload = read_request_body(self, FAT16_MAX_UPLOAD_BYTES)
+                # Validate before mutate_fat16 stops/restarts the emulator.  A
+                # malformed MP3 is rejected without making the running OS look
+                # dead, while put_bytes repeats the check as defense in depth.
+                if destination.casefold().endswith(".mp3"):
+                    inspect_mp3_payload(payload)
+                result = mutate_fat16(lambda volume: volume.put_bytes(payload, destination))
+                write_json_response(self, 200, result)
+            except (FatError, OSError, UnicodeError, ValueError) as exc:
+                write_fat16_error(self, exc)
+            return
+        if parsed.path == "/api/fs/upload-batch":
+            try:
+                directory, files = read_batch_upload(self)
+                prepared_files = []
+                for name, data in files:
+                    destination = normalize_fat16_path(f"{directory}/{name}")
+                    if destination.casefold().endswith(".mp3"):
+                        inspect_mp3_payload(data)
+                    prepared_files.append((destination, data))
+
+                def operation(volume):
+                    results = []
+                    for destination, data in prepared_files:
+                        results.append(volume.put_bytes(data, destination))
+                    return {"directory": directory, "files": results, "count": len(results)}
+
+                write_json_response(self, 200, mutate_fat16(operation))
+            except (FatError, OSError, UnicodeError, ValueError) as exc:
+                write_fat16_error(self, exc)
+            return
+        if parsed.path == "/api/fs/mkdir":
+            try:
+                fields = read_form_fields(self)
+                path = normalize_fat16_path(fields.get("path", [""])[0])
+                result = mutate_fat16(lambda volume: volume.create_directory(path))
+                write_json_response(self, 200, result)
+            except (FatError, OSError, UnicodeError, ValueError) as exc:
+                write_fat16_error(self, exc)
+            return
+        if parsed.path == "/api/fs/rename":
+            try:
+                fields = read_form_fields(self)
+                path = normalize_fat16_path(fields.get("path", [""])[0])
+                name = fields.get("name", [""])[0].strip()
+                result = mutate_fat16(lambda volume: volume.rename(path, name))
+                write_json_response(self, 200, result)
+            except (FatError, OSError, UnicodeError, ValueError) as exc:
+                write_fat16_error(self, exc)
+            return
+        if parsed.path == "/api/fs/move":
+            try:
+                fields = read_form_fields(self)
+                path = normalize_fat16_path(fields.get("path", [""])[0])
+                destination = normalize_fat16_path(fields.get("destination", [""])[0])
+                write_json_response(self, 200, mutate_fat16(lambda volume: volume.move(path, destination)))
+            except (FatError, OSError, UnicodeError, ValueError) as exc:
+                write_fat16_error(self, exc)
+            return
+        if parsed.path == "/api/fs/trash/restore":
+            try:
+                fields = read_form_fields(self)
+                write_json_response(self, 200, restore_from_trash(fields.get("path", [""])[0]))
+            except (FatError, OSError, UnicodeError, ValueError) as exc:
+                write_fat16_error(self, exc)
+            return
+        if parsed.path == "/reset":
             try:
                 pid = reset_emulator()
                 body = f'{{"ok":true,"pid":{pid}}}\n'.encode("ascii")
@@ -2484,7 +3015,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
             return
-        if self.path == "/input":
+        if parsed.path == "/input":
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 data = self.rfile.read(length)
@@ -2503,7 +3034,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if self.path == "/tap":
+        if parsed.path == "/tap":
             profile = current_device_profile()
             if MODE == "interactive" and not profile["touch"]:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -2538,7 +3069,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if self.path == "/key":
+        if parsed.path == "/key":
             global key_id
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -2566,7 +3097,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if self.path == "/key6":
+        if parsed.path == "/key6":
             global key6_id
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -2589,12 +3120,45 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         self.send_error(404, "unknown endpoint")
 
+    def do_DELETE(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path != "/api/fs/entry":
+            self.send_error(404, "unknown endpoint")
+            return
+        try:
+            fields = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            path = normalize_fat16_path(fields.get("path", [""])[0])
+            recursive = fields.get("recursive", ["0"])[0].strip().lower() in TRUE_ENV_VALUES
+            permanent = fields.get("permanent", ["0"])[0].strip().lower() in TRUE_ENV_VALUES
+            if path == "/":
+                raise FatError("the FAT16 root directory cannot be removed")
+            in_trash = path.casefold().startswith(TRASH_DIRECTORY.casefold() + "/")
+            result = (
+                mutate_fat16(lambda volume: volume.remove(path, recursive=recursive))
+                if permanent or in_trash
+                else move_to_trash(path)
+            )
+            if permanent or in_trash:
+                index = load_trash_index()
+                index.pop(path.casefold(), None)
+                save_trash_index(index)
+            write_json_response(self, 200, result)
+        except (FatError, OSError, UnicodeError, ValueError) as exc:
+            write_fat16_error(self, exc)
+
     def log_message(self, fmt, *args):
         # The preview page polls status and BMP files frequently; logging every
         # request makes Codex persist thousands of TRACE outputDelta records.
         if self.command == "GET":
             return
-        sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
+        if sys.stderr is not None:
+            try:
+                sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
+            except (OSError, ValueError):
+                # PyInstaller's windowed bootloader can expose a non-None
+                # stderr object backed by an invalid Windows handle. Logging
+                # must never abort an otherwise successful HTTP response.
+                pass
 
 
 class QuietThreadingHTTPServer(http.server.ThreadingHTTPServer):
@@ -2602,13 +3166,97 @@ class QuietThreadingHTTPServer(http.server.ThreadingHTTPServer):
         exc = sys.exc_info()[1]
         if isinstance(exc, (BrokenPipeError, ConnectionAbortedError, ConnectionResetError)):
             return
+        if FROZEN:
+            try:
+                APP_DATA_ROOT.mkdir(parents=True, exist_ok=True)
+                with (APP_DATA_ROOT / "server_errors.log").open("a", encoding="utf-8") as stream:
+                    stream.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {client_address}\n")
+                    stream.write(traceback.format_exc()[-64 * 1024 :])
+                    stream.write("\n")
+            except OSError:
+                pass
+            return
         super().handle_error(request, client_address)
+
+
+def acquire_app_single_instance():
+    global app_mutex_handle
+    if os.name != "nt":
+        return True
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    handle = kernel32.CreateMutexW(None, False, "Local\\Dream9288T.App")
+    if not handle:
+        return False
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        kernel32.CloseHandle(handle)
+        return False
+    app_mutex_handle = handle
+    return True
+
+
+def release_app_single_instance():
+    global app_mutex_handle
+    if app_mutex_handle is None or os.name != "nt":
+        return
+    import ctypes
+    ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(app_mutex_handle)
+    app_mutex_handle = None
+
+
+def edge_executable():
+    candidates = []
+    for variable in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"):
+        root = os.environ.get(variable, "").strip()
+        if root:
+            candidates.append(Path(root) / "Microsoft" / "Edge" / "Application" / "msedge.exe")
+    candidates.extend([
+        Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+    ])
+    return next((candidate for candidate in candidates if candidate.exists()), None)
+
+
+def launch_app_window(url):
+    global app_window_process
+    edge = edge_executable()
+    if edge is None:
+        webbrowser.open(url)
+        return None
+    profile = APP_DATA_ROOT / "WebViewProfile"
+    profile.mkdir(parents=True, exist_ok=True)
+    app_window_process = subprocess.Popen([
+        str(edge),
+        f"--app={url}",
+        f"--user-data-dir={profile}",
+        "--window-size=1280,960",
+        "--no-first-run",
+        "--disable-session-crashed-bubble",
+        "--enable-gpu-rasterization",
+        "--enable-zero-copy",
+    ], creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    return app_window_process
+
+
+def stop_server_when_app_closes(httpd, app_process):
+    if app_process is None:
+        return
+    app_process.wait()
+    httpd.shutdown()
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Dream9288T LCDC/VRAM preview server")
     parser.add_argument("--mode", choices=("interactive", "diagnostic"), default=MODE)
-    parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument("--port", type=int, default=0 if FROZEN else PORT)
+    parser.add_argument("--open-browser", action="store_true")
+    app_group = parser.add_mutually_exclusive_group()
+    app_group.add_argument("--app-window", dest="app_window", action="store_true")
+    app_group.add_argument("--no-app-window", dest="app_window", action="store_false")
+    parser.set_defaults(app_window=FROZEN)
     return parser.parse_args()
 
 
@@ -2618,17 +3266,53 @@ def main():
     MODE = args.mode
     PORT = args.port
     os.chdir(SCRIPT_DIR)
+    if args.app_window and not acquire_app_single_instance():
+        return 0
     prepare_preview_nand()
     reset_emulator()
     try:
         httpd = QuietThreadingHTTPServer((HOST, PORT), Handler)
-        print(f"preview mode: {MODE}", flush=True)
-        print(f"screen preview server listening at http://{HOST}:{PORT}/screen_preview.html", flush=True)
-        print(f"VRAM preview server listening at http://{HOST}:{PORT}/vram_preview.html", flush=True)
+        PORT = int(httpd.server_address[1])
+        if sys.stdout is not None:
+            print(f"preview mode: {MODE}", flush=True)
+            print(f"screen preview server listening at http://{HOST}:{PORT}/screen_preview.html", flush=True)
+            print(f"VRAM preview server listening at http://{HOST}:{PORT}/vram_preview.html", flush=True)
+        if args.open_browser:
+            threading.Timer(0.6, webbrowser.open, args=(f"http://{HOST}:{PORT}/screen_preview.html?browserAudio=1",)).start()
+        if args.app_window:
+            app_url = f"http://{HOST}:{PORT}/screen_preview.html?browserAudio=1&app=1"
+            app_process = launch_app_window(app_url)
+            if app_process is not None:
+                threading.Thread(
+                    target=stop_server_when_app_closes,
+                    args=(httpd, app_process),
+                    name="app-window-lifetime",
+                    daemon=True,
+                ).start()
         httpd.serve_forever()
     finally:
         stop_emulator()
+        release_app_single_instance()
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        raise SystemExit(main() or 0)
+    except SystemExit:
+        raise
+    except BaseException:
+        if not FROZEN:
+            raise
+        # A windowed PyInstaller App has no console. Persist a bounded startup
+        # traceback instead of presenting a modal error box or failing
+        # silently, so a broken release remains diagnosable without interrupting
+        # the user's desktop.
+        try:
+            APP_DATA_ROOT.mkdir(parents=True, exist_ok=True)
+            (APP_DATA_ROOT / "crash.log").write_text(
+                traceback.format_exc()[-64 * 1024 :],
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+        raise SystemExit(1)

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>C33 LCDC Preview</title>
+  <title>Dream9288T Preview</title>
   <style>
     :root {
       color-scheme: light;
@@ -27,10 +27,11 @@
 
     header {
       min-height: 56px;
-      display: flex;
+      display: grid;
+      grid-template-rows: auto auto;
       align-items: center;
-      justify-content: space-between;
-      gap: 16px;
+      justify-items: center;
+      gap: 8px;
       padding: 10px 16px;
       border-bottom: 1px solid #d5d8cf;
       background: #ffffff;
@@ -40,6 +41,22 @@
       margin: 0;
       font-size: 18px;
       font-weight: 650;
+    }
+
+    .brand {
+      width: 100%;
+      display: block;
+      text-align: center;
+    }
+
+    .author-credit {
+      width: 100%;
+      flex: 0 0 auto;
+      padding: 8px 0 2px;
+      color: #656b61;
+      font-size: 12px;
+      text-align: center;
+      white-space: nowrap;
     }
 
     #status {
@@ -57,12 +74,13 @@
     .header-actions {
       display: flex;
       align-items: center;
+      justify-content: center;
       gap: 10px;
       flex: 0 0 auto;
     }
 
     .utility-button {
-      width: 138px;
+      width: 110px;
       min-height: 30px;
       padding: 4px 10px;
       border: 1px solid #b7bcae;
@@ -72,6 +90,7 @@
       font: inherit;
       font-size: 13px;
       font-weight: 650;
+      white-space: nowrap;
     }
 
     main {
@@ -120,15 +139,21 @@
     }
 
     .screen-wrap {
-      width: min(960px, 100%, calc(48vh * 3 / 2));
-      max-width: 100%;
+      width: 480px;
+      height: 320px;
+      max-width: none;
       max-height: 100%;
       aspect-ratio: 3 / 2;
       position: relative;
       display: grid;
       place-items: center;
       overflow: hidden;
-      border: 1px solid #20241d;
+      /* Keep the LCD content at an exact 240x160 integer multiple.  A normal
+         border participates in border-box sizing and previously reduced the
+         canvas to 478px, producing a blurry ~1.992x scale. */
+      border: 0;
+      outline: 1px solid #20241d;
+      outline-offset: 0;
       background: #f7f9f3;
       box-shadow: inset 0 0 0 1px rgb(255 255 255 / 36%),
                   inset 0 0 18px rgb(0 0 0 / 12%),
@@ -136,7 +161,7 @@
     }
 
     body.show-diagnostics .screen-wrap {
-      width: min(720px, 100%, calc(38vh * 3 / 2));
+      width: 480px;
     }
 
     .keyboard-zone {
@@ -374,16 +399,20 @@
       cursor: pointer;
       user-select: none;
       text-align: center;
-      font-size: 13px;
+      font-size: 15px;
       line-height: 1.1;
     }
 
     .kbd-key small {
-      display: block;
+      display: none;
       color: #5a6255;
       font-size: 10px;
       font-family: Consolas, "Cascadia Mono", monospace;
       line-height: 1.1;
+    }
+
+    body.show-diagnostics .kbd-key small {
+      display: block;
     }
 
     .kbd-key.round {
@@ -439,16 +468,292 @@
       background: #dbe9df;
     }
 
-    @media (max-width: 820px) {
+    .file-manager-scrim {
+      display: none;
+      position: fixed;
+      inset: 56px 0 0;
+      z-index: 40;
+      background: rgb(20 24 18 / 34%);
+      backdrop-filter: blur(1px);
+    }
+
+    .file-manager {
+      display: none;
+      position: fixed;
+      top: 56px;
+      right: 0;
+      bottom: 0;
+      z-index: 41;
+      width: min(780px, 100vw);
+      min-width: 0;
+      grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+      background: #fbfbf8;
+      border-left: 1px solid #bfc5b8;
+      box-shadow: -14px 0 32px rgb(0 0 0 / 18%);
+    }
+
+    body.show-files .file-manager-scrim,
+    body.show-files .file-manager {
+      display: grid;
+    }
+
+    .file-manager-head,
+    .file-toolbar,
+    .file-capacity {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+    }
+
+    .file-manager-head {
+      justify-content: space-between;
+      border-bottom: 1px solid #d5d8cf;
+      background: #ffffff;
+    }
+
+    .file-manager-title {
+      display: grid;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .file-manager-title strong {
+      font-size: 16px;
+    }
+
+    #fileManagerStatus {
+      color: #62685d;
+      font-size: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .file-toolbar {
+      flex-wrap: wrap;
+      border-bottom: 1px solid #d5d8cf;
+      background: #f2f4ee;
+    }
+
+    .file-toolbar button,
+    .file-entry-actions button,
+    .file-close-button {
+      min-height: 30px;
+      padding: 4px 10px;
+      border: 1px solid #b7bcae;
+      border-radius: 6px;
+      background: #ffffff;
+      color: #151713;
+      font: inherit;
+    }
+
+    .file-close-button {
+      min-width: 68px;
+    }
+
+    .file-breadcrumb {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+      padding: 8px 14px;
+      overflow-x: auto;
+      border-bottom: 1px solid #d5d8cf;
+      background: #ffffff;
+      scrollbar-width: thin;
+    }
+
+    .file-breadcrumb button {
+      min-height: 28px;
+      flex: 0 0 auto;
+      padding: 3px 8px;
+      border: 0;
+      background: transparent;
+      color: #175b31;
+      font: inherit;
+      font-weight: 650;
+    }
+
+    .file-drop-zone {
+      min-height: 0;
+      margin: 10px 14px;
+      display: grid;
+      align-content: start;
+      overflow: auto;
+      border: 1px dashed #9ba594;
+      border-radius: 8px;
+      background: #ffffff;
+      scrollbar-gutter: stable;
+    }
+
+    .file-drop-zone.dragging {
+      border-color: #287448;
+      background: #edf7f0;
+    }
+
+    .file-table-head,
+    .file-entry {
+      display: grid;
+      grid-template-columns: minmax(170px, 1fr) 100px minmax(92px, auto);
+      gap: 10px;
+      align-items: center;
+      padding: 8px 10px;
+    }
+
+    .file-table-head {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      color: #62685d;
+      background: #f2f4ee;
+      border-bottom: 1px solid #d5d8cf;
+      font-size: 12px;
+      font-weight: 650;
+    }
+
+    .file-entry {
+      min-height: 48px;
+      border-bottom: 1px solid #eceee8;
+    }
+
+    .file-entry:last-child {
+      border-bottom: 0;
+    }
+
+    .file-entry-main {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .file-entry-labels {
+      min-width: 0;
+      display: grid;
+      gap: 2px;
+    }
+
+    .file-entry-name {
+      min-width: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: #151713;
+      text-align: left;
+      font: inherit;
+      font-weight: 650;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .file-entry-name:hover {
+      color: #175b31;
+      background: transparent;
+      text-decoration: underline;
+    }
+
+    .file-entry-size,
+    .file-entry-short {
+      color: #62685d;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .file-entry-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 5px;
+    }
+
+    .file-entry-actions button {
+      min-height: 28px;
+      padding: 3px 7px;
+      font-size: 12px;
+    }
+
+    .file-empty {
+      padding: 32px 16px;
+      color: #73796e;
+      text-align: center;
+    }
+
+    .file-capacity {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      border-top: 1px solid #d5d8cf;
+      background: #ffffff;
+      color: #4c5148;
+      font-size: 12px;
+    }
+
+    .file-capacity-meter {
+      height: 8px;
+      overflow: hidden;
+      border-radius: 999px;
+      background: #dfe3da;
+    }
+
+    #fileCapacityUsed {
+      width: 0;
+      height: 100%;
+      background: #4c9a68;
+    }
+
+    .device-panel {
+      position: fixed;
+      z-index: 30;
+      top: 54px;
+      right: 12px;
+      width: min(310px, calc(100vw - 24px));
+      display: none;
+      gap: 12px;
+      padding: 14px;
+      border: 1px solid #c9cdc2;
+      border-radius: 10px;
+      background: rgba(249, 250, 246, 0.98);
+      box-shadow: 0 12px 32px rgba(30, 36, 28, 0.22);
+    }
+
+    .device-panel.open { display: grid; }
+    .device-panel > label {
+      display: grid;
+      grid-template-columns: 48px minmax(0, 1fr) 42px;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+    }
+    .device-switches { display: flex; flex-wrap: wrap; gap: 8px; }
+    .device-switches label { display: flex; align-items: center; gap: 4px; font-size: 13px; }
+    .device-panel button.active { background: #315f43; color: white; }
+    .device-summary { font-size: 12px; color: #5a6258; }
+
+    @media (max-width: 880px) {
       header {
         align-items: start;
         flex-direction: column;
       }
 
       #status {
-        width: 100%;
+        width: auto;
+        min-width: 0;
         flex-basis: auto;
         text-align: left;
+      }
+
+      .header-actions {
+        width: 100%;
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr)) 108px;
+      }
+
+      .utility-button {
+        width: 100%;
+        min-width: 0;
       }
 
       main {
@@ -465,13 +770,175 @@
       }
 
       .screen-wrap {
-        width: min(100%, calc(36vh * 3 / 2));
+        width: 480px;
       }
 
       body.show-diagnostics .screen-wrap {
-        width: min(100%, calc(28vh * 3 / 2));
+        width: 480px;
       }
+    }
 
+    .cpu-monitor {
+      width: min(760px, 100%);
+      min-height: 0;
+      flex: 0 0 auto;
+      display: none;
+      grid-template-columns: minmax(190px, 0.8fr) minmax(260px, 1.2fr);
+      gap: 10px 14px;
+      align-self: center;
+      padding: 10px 12px;
+      overflow: hidden;
+      border: 1px solid #777c72;
+      border-radius: 8px;
+      background:
+        linear-gradient(90deg, rgb(60 64 57 / 5%) 1px, transparent 1px),
+        linear-gradient(rgb(60 64 57 / 5%) 1px, transparent 1px),
+        #d8dad3;
+      background-size: 18px 18px;
+      color: #292c27;
+      box-shadow: inset 0 0 18px rgb(255 255 255 / 32%), 0 4px 12px rgb(0 0 0 / 14%);
+      font-family: Consolas, "Cascadia Mono", monospace;
+    }
+
+    body.show-cpu .cpu-monitor {
+      display: grid;
+    }
+
+    .cpu-monitor-main,
+    .cpu-monitor-trace {
+      min-width: 0;
+      display: grid;
+      gap: 6px;
+    }
+
+    .cpu-monitor-title {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      color: #353934;
+      font-size: 11px;
+      letter-spacing: 0.12em;
+    }
+
+    .cpu-monitor-live::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      display: inline-block;
+      margin-right: 5px;
+      border-radius: 50%;
+      background: #555b53;
+      box-shadow: 0 0 0 1px #f3f4ef;
+    }
+
+    .cpu-monitor-values {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px 10px;
+      font-size: 11px;
+    }
+
+    .cpu-monitor-values span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .cpu-monitor-values b {
+      color: #10120f;
+      font-weight: 600;
+    }
+
+    .cpu-pipeline {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 3px;
+    }
+
+    .cpu-pipeline span {
+      padding: 3px 2px;
+      border: 1px solid #999e94;
+      border-radius: 3px;
+      color: #6c7168;
+      font-size: 8px;
+      text-align: center;
+    }
+
+    .cpu-pipeline span.active {
+      border-color: #363a34;
+      background: #5d6259;
+      color: #f4f5f1;
+      box-shadow: inset 0 0 0 1px rgb(255 255 255 / 18%);
+    }
+
+    #cpuScope {
+      width: 100%;
+      height: 48px;
+      display: block;
+      border: 1px solid #777c72;
+      background: #30342f;
+    }
+
+    .cpu-registers,
+    .cpu-hotspots {
+      overflow: hidden;
+      color: #343832;
+      font-size: 10px;
+      line-height: 1.45;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .cpu-registers {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 2px 6px;
+      overflow: visible;
+      text-overflow: clip;
+    }
+
+    .cpu-registers span {
+      min-width: 0;
+      white-space: nowrap;
+    }
+
+    .cpu-registers .changed {
+      color: #080908;
+      background: #bfc2ba;
+    }
+
+    .preview-session-warning {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      place-items: center;
+      padding: 24px;
+      background: rgb(236 238 232 / 94%);
+    }
+
+    body.preview-blocked .preview-session-warning {
+      display: grid;
+    }
+
+    .preview-session-warning > div {
+      max-width: 460px;
+      padding: 22px 24px;
+      border: 1px solid #8d9386;
+      border-radius: 10px;
+      background: #ffffff;
+      color: #262a24;
+      text-align: center;
+      box-shadow: 0 12px 32px rgb(0 0 0 / 16%);
+    }
+
+    .preview-session-warning strong {
+      display: block;
+      margin-bottom: 8px;
+      font-size: 17px;
+    }
+
+    @media (max-width: 880px) {
       aside {
         border-left: 0;
         border-top: 1px solid #d5d8cf;
@@ -522,7 +989,7 @@
         min-height: 34px;
         padding: 2px 1px;
         border-radius: 5px;
-        font-size: 11px;
+        font-size: 13px;
       }
 
       .kbd-key small {
@@ -536,17 +1003,64 @@
       .kbd-key.wide {
         min-height: 36px;
       }
+
+      .file-manager {
+        left: 0;
+        width: 100vw;
+        border-left: 0;
+      }
+
+      .file-table-head,
+      .file-entry {
+        grid-template-columns: minmax(130px, 1fr) 72px minmax(78px, auto);
+        gap: 6px;
+        padding-inline: 8px;
+      }
+
+      .file-entry-short {
+        display: none;
+      }
+    }
+
+    @media (max-width: 540px) {
+      .screen-wrap,
+      body.show-diagnostics .screen-wrap {
+        width: 240px;
+        height: 160px;
+      }
+
+      .cpu-monitor {
+        grid-template-columns: 1fr;
+      }
     }
   </style>
 </head>
 <body>
   <header>
-    <h1>C33 LCDC Preview</h1>
+    <div class="brand">
+      <h1>Dream9288T Preview</h1>
+    </div>
     <div class="header-actions">
+      <button id="fileManagerToggle" class="utility-button" type="button">Files</button>
+      <button id="deviceToggle" class="utility-button" type="button">Device</button>
       <button id="diagnosticsToggle" class="utility-button" type="button">Diagnostics</button>
+      <button id="cpuMonitorToggle" class="utility-button" type="button" aria-pressed="false" title="Show a compact real-time CPU activity view">CPU View</button>
       <div id="status">Waiting</div>
     </div>
   </header>
+  <section id="devicePanel" class="device-panel" aria-hidden="true" aria-label="Device power controls">
+    <div class="device-switches">
+      <button id="devicePower" type="button">电源键</button>
+      <button id="deviceLight" type="button">灯光</button>
+      <label><input id="deviceCharging" type="checkbox">充电</label>
+      <label><input id="deviceExternalPower" type="checkbox">外接电源</label>
+    </div>
+    <label>背光<input id="deviceBrightness" type="range" min="10" max="150" value="100"><output id="deviceBrightnessValue">100%</output></label>
+    <label>电池<input id="deviceBattery" type="range" min="0" max="100" value="100"><output id="deviceBatteryValue">100%</output></label>
+    <label>音量<input id="audioVolume" type="range" min="0" max="100" value="100"><output id="audioVolumeValue">100%</output></label>
+    <div id="audioProgress" class="device-summary">播放进度 0:00 / 0:00</div>
+    <div id="deviceSummary" class="device-summary">读取设备状态…</div>
+  </section>
   <main id="app" tabindex="0">
     <section class="viewport">
       <div class="screen-zone">
@@ -554,6 +1068,29 @@
           <canvas id="screen" width="240" height="160" aria-label="LCDC framebuffer preview"></canvas>
         </div>
       </div>
+      <section id="cpuMonitor" class="cpu-monitor" aria-hidden="true" aria-label="Real-time CPU activity">
+        <div class="cpu-monitor-main">
+          <div class="cpu-monitor-title"><span>EPSON S1C33L05</span><span class="cpu-monitor-live">LIVE</span></div>
+          <div class="cpu-monitor-values">
+            <span>PC <b id="cpuLivePc">-</b></span>
+            <span>PSR <b id="cpuLivePsr">-</b></span>
+            <span>EMU <b id="cpuLiveRate">-</b></span>
+            <span>HW <b id="cpuLiveHardware">-</b></span>
+            <span>STEP <b id="cpuLiveSteps">-</b></span>
+            <span>FRAME <b id="cpuLiveFrame">-</b></span>
+          </div>
+          <div id="cpuPipeline" class="cpu-pipeline">
+            <span data-signal="run">RUN</span><span data-signal="peripheral">PERIPH</span>
+            <span data-signal="lcd">LCD</span><span data-signal="input">INPUT</span>
+            <span data-signal="audio">AUDIO</span><span data-signal="halt">HALT</span>
+          </div>
+        </div>
+        <div class="cpu-monitor-trace">
+          <canvas id="cpuScope" width="420" height="54" aria-label="Emulator throughput history"></canvas>
+          <div id="cpuRegisters" class="cpu-registers">R0-R7 -</div>
+          <div id="cpuHotspots" class="cpu-hotspots">HOTSPOT -</div>
+        </div>
+      </section>
       <div class="keyboard-zone">
         <div class="keyboard-panel" aria-label="9288T keyboard matrix">
         <div class="top-buttons">
@@ -561,8 +1098,8 @@
           <div class="kbd-key round" data-matrix="1:7">翻译<small>R1:C7</small></div>
           <div class="kbd-key round" data-matrix="2:7">朗文<small>R2:C7</small></div>
           <div class="kbd-key round" data-matrix="3:7">考场<small>R3:C7</small></div>
-          <div class="kbd-key round disabled">灯光<small>GPIO?</small></div>
-          <div class="kbd-key round" data-matrix="4:7">Power<small>R4:C7</small></div>
+          <div id="lightKey" class="kbd-key round">灯光<small>Host</small></div>
+          <div class="kbd-key round" data-matrix="4:7" data-min-hold-ms="900">Power<small>R4:C7</small></div>
         </div>
         <div class="keyboard-row k12">
           <div class="kbd-key" data-matrix="0:0">MP3<small>R0:C0</small></div>
@@ -630,6 +1167,7 @@
           <div class="kbd-key" data-matrix="7:7">→<small>R7:C7</small></div>
         </div>
         </div>
+        <div class="author-credit">Developed by 钳工、GaryLee</div>
       </div>
     </section>
     <aside>
@@ -699,14 +1237,94 @@
       </div>
     </aside>
   </main>
+  <div id="fileManagerScrim" class="file-manager-scrim"></div>
+  <section id="fileManager" class="file-manager" aria-hidden="true" aria-label="FAT16 file manager">
+    <div class="file-manager-head">
+      <div class="file-manager-title">
+        <strong>FAT16 文件管理</strong>
+        <span id="fileManagerStatus">尚未读取</span>
+      </div>
+      <button id="fileManagerClose" class="file-close-button" type="button">关闭</button>
+    </div>
+    <div class="file-toolbar">
+      <button id="fileUpButton" type="button">上一级</button>
+      <button id="fileRefreshButton" type="button">刷新</button>
+      <button id="fileUploadButton" type="button">上传文件</button>
+      <button id="fileMkdirButton" type="button">新建目录</button>
+      <input id="fileUploadInput" type="file" multiple hidden>
+    </div>
+    <nav id="fileBreadcrumb" class="file-breadcrumb" aria-label="FAT16 path"></nav>
+    <div id="fileDropZone" class="file-drop-zone" tabindex="0" aria-label="FAT16 files; drop files to upload">
+      <div class="file-table-head">
+        <span>名称 / 短文件名</span>
+        <span>大小</span>
+        <span>操作</span>
+      </div>
+      <div id="fileEntries"></div>
+    </div>
+    <div class="file-capacity">
+      <div class="file-capacity-meter"><div id="fileCapacityUsed"></div></div>
+      <span id="fileCapacityText">容量 -</span>
+    </div>
+  </section>
+  <section id="previewSessionWarning" class="preview-session-warning" aria-hidden="true">
+    <div>
+      <strong>已有一个 Dream9288T 预览页正在运行</strong>
+      <span>请先关闭原预览页，约 6 秒后再刷新本页。</span>
+    </div>
+  </section>
   <script>
     const screen = document.getElementById("screen");
     const app = document.getElementById("app");
     const status = document.getElementById("status");
+    const previewSessionWarning = document.getElementById("previewSessionWarning");
     const imagePath = document.getElementById("imagePath");
     const statusPath = document.getElementById("statusPath");
     const refreshMs = document.getElementById("refreshMs");
+    const fileManagerToggle = document.getElementById("fileManagerToggle");
+    const fileManagerPanel = document.getElementById("fileManager");
+    const fileManagerScrim = document.getElementById("fileManagerScrim");
+    const fileManagerClose = document.getElementById("fileManagerClose");
+    const fileManagerStatus = document.getElementById("fileManagerStatus");
+    const fileUpButton = document.getElementById("fileUpButton");
+    const fileRefreshButton = document.getElementById("fileRefreshButton");
+    const fileUploadButton = document.getElementById("fileUploadButton");
+    const fileMkdirButton = document.getElementById("fileMkdirButton");
+    const fileUploadInput = document.getElementById("fileUploadInput");
+    const fileBreadcrumb = document.getElementById("fileBreadcrumb");
+    const fileDropZone = document.getElementById("fileDropZone");
+    const fileEntries = document.getElementById("fileEntries");
+    const fileCapacityUsed = document.getElementById("fileCapacityUsed");
+    const fileCapacityText = document.getElementById("fileCapacityText");
     const diagnosticsToggle = document.getElementById("diagnosticsToggle");
+    const cpuMonitorToggle = document.getElementById("cpuMonitorToggle");
+    const cpuMonitor = document.getElementById("cpuMonitor");
+    const cpuLivePc = document.getElementById("cpuLivePc");
+    const cpuLivePsr = document.getElementById("cpuLivePsr");
+    const cpuLiveRate = document.getElementById("cpuLiveRate");
+    const cpuLiveHardware = document.getElementById("cpuLiveHardware");
+    const cpuLiveSteps = document.getElementById("cpuLiveSteps");
+    const cpuLiveFrame = document.getElementById("cpuLiveFrame");
+    const cpuPipelineStages = Array.from(document.querySelectorAll("#cpuPipeline span"));
+    const cpuScope = document.getElementById("cpuScope");
+    const cpuScopeCtx = cpuScope.getContext("2d");
+    const cpuRegisters = document.getElementById("cpuRegisters");
+    const cpuHotspots = document.getElementById("cpuHotspots");
+    const deviceToggle = document.getElementById("deviceToggle");
+    const devicePanel = document.getElementById("devicePanel");
+    const devicePower = document.getElementById("devicePower");
+    const deviceLight = document.getElementById("deviceLight");
+    const deviceCharging = document.getElementById("deviceCharging");
+    const deviceExternalPower = document.getElementById("deviceExternalPower");
+    const deviceBrightness = document.getElementById("deviceBrightness");
+    const deviceBrightnessValue = document.getElementById("deviceBrightnessValue");
+    const deviceBattery = document.getElementById("deviceBattery");
+    const deviceBatteryValue = document.getElementById("deviceBatteryValue");
+    const deviceSummary = document.getElementById("deviceSummary");
+    const lightKey = document.getElementById("lightKey");
+    const audioVolume = document.getElementById("audioVolume");
+    const audioVolumeValue = document.getElementById("audioVolumeValue");
+    const audioProgress = document.getElementById("audioProgress");
     const diagnosticsPanel = document.querySelector("aside");
     const pauseButton = document.getElementById("pauseButton");
     const refreshButton = document.getElementById("refreshButton");
@@ -739,6 +1357,9 @@
     audioElement.preload = "auto";
 
     let paused = false;
+    const previewSessionId = `page-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    let previewSessionGranted = false;
+    let previewSessionHeartbeatTimer = 0;
     let timer = 0;
     let statusScript = null;
     let inputTimer = 0;
@@ -755,7 +1376,17 @@
     let frameSocketConnected = false;
     let frameSocketReconnectTimer = 0;
     let frameSocketRetryMs = 250;
+    let previewWindowActive = true;
     let diagnosticsVisible = false;
+    let cpuMonitorVisible = false;
+    let cpuRateSamples = [];
+    let cpuLastRegisters = [];
+    let cpuLastInputStampCount = null;
+    let cpuLastAudioByteCount = null;
+    let fileManagerVisible = false;
+    let fileManagerBusy = false;
+    let fileManagerPath = "/";
+    let fileManagerListing = [];
     let inputSocket = null;
     let inputSocketConnected = false;
     let inputSocketReconnectTimer = 0;
@@ -788,6 +1419,9 @@
     let audioSocketRetryMs = 250;
     let audioUnlocked = false;
     let audioContext = null;
+    let audioGainNode = null;
+    let audioPlaybackStartedAt = 0;
+    let audioPlaybackFinishedAt = 0;
     let audioMediaSource = null;
     let audioSourceBuffer = null;
     let audioObjectUrl = "";
@@ -808,14 +1442,19 @@
     let audioDecodeSuccessCount = 0;
     let audioPlayStartCount = 0;
     let audioLastDecodedDuration = 0;
+    let audioWavStreaming = false;
+    let audioWavFormat = null;
+    let audioWavCarry = new Uint8Array(0);
+    let audioWavNextStartTime = 0;
+    let audioWavStarted = false;
     const activeAudioSources = new Set();
     const browserAudioParam = (new URLSearchParams(window.location.search).get("browserAudio") || "").trim().toLowerCase();
     const browserVs1003AudioEnabled = ["1", "true", "yes", "on"].includes(browserAudioParam);
-    // The firmware emits one WAV as a series of 512-byte C3AU chunks.  A
-    // short debounce decodes the leading chunks before the tail arrives and
-    // makes pronunciations sound clipped.  Wait for a complete quiet window
-    // so each generation is decoded and started exactly once.
-    const audioDecodeQuietMs = 2200;
+    // PCM WAV pronunciation is streamed as it arrives. Compressed formats
+    // still need a short quiet window before decode, but must not inherit the
+    // old fixed 2.2 second delay.
+    const audioDecodeQuietMsByKind = Object.freeze({ 1: 260, 2: 180, 3: 500, 4: 180, 5: 180 });
+    const audioDecodeFallbackQuietMs = 260;
     const schedulerTickMs = 100;
     const minMetricsRefreshMs = 250;
     const minUartRefreshMs = 1000;
@@ -826,9 +1465,9 @@
     const keyDownAt = new Map();
     const frameSocketLateGapMs = 25;
     const pointerMinHoldMs = 50;
-    const keyPulseHoldMs = 220;
-    const keyPulsePersistMs = 300;
-    const activeInputResendMs = 120;
+    const keyPulseHoldMs = 100;
+    const keyPulsePersistMs = 160;
+    const activeInputResendMs = 80;
     const keyMap = new Map([
       ["Digit1", "1:0"],
       ["Digit2", "2:0"],
@@ -917,10 +1556,81 @@
       return `${path}${separator}t=${Date.now()}`;
     }
 
+    function setPreviewSessionBlocked(blocked) {
+      document.body.classList.toggle("preview-blocked", blocked);
+      previewSessionWarning.setAttribute("aria-hidden", blocked ? "false" : "true");
+      if (blocked) {
+        previewSessionGranted = false;
+        closeInputSocket();
+        closeFrameSocket();
+        closeAudioSocket();
+        updateHeaderStatus("Preview already open", true);
+      }
+    }
+
+    async function updatePreviewSession(action, keepalive = false) {
+      return fetch("/api/preview/session", {
+        method: "POST",
+        cache: "no-store",
+        keepalive,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session: previewSessionId, action }),
+      });
+    }
+
+    async function claimPreviewSession() {
+      try {
+        const response = await updatePreviewSession("claim");
+        if (!response.ok) {
+          setPreviewSessionBlocked(true);
+          return;
+        }
+        previewSessionGranted = true;
+        setPreviewSessionBlocked(false);
+        clearInterval(previewSessionHeartbeatTimer);
+        previewSessionHeartbeatTimer = setInterval(async () => {
+          try {
+            const heartbeat = await updatePreviewSession("heartbeat", true);
+            if (!heartbeat.ok) {
+              setPreviewSessionBlocked(true);
+            }
+          } catch {
+          }
+        }, 2000);
+        ensureInputSocket();
+        ensureFrameSocket();
+        ensureAudioSocket();
+      } catch {
+        updateHeaderStatus("Session unavailable", true);
+      }
+    }
+
+    function releasePreviewSession() {
+      clearInterval(previewSessionHeartbeatTimer);
+      previewSessionHeartbeatTimer = 0;
+      if (!previewSessionGranted) {
+        return;
+      }
+      previewSessionGranted = false;
+      const body = new Blob([
+        JSON.stringify({ session: previewSessionId, action: "release" })
+      ], { type: "application/json" });
+      if (!("sendBeacon" in navigator) || !navigator.sendBeacon("/api/preview/session", body)) {
+        updatePreviewSession("release", true).catch(() => {});
+      }
+    }
+
     function setTimer() {
       clearInterval(timer);
       timer = 0;
-      if (!diagnosticsVisible) {
+      const liveStatusEnabled = diagnosticsVisible || cpuMonitorVisible;
+      fetch("/api/live-status", {
+        method: "POST",
+        cache: "no-store",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: `enabled=${liveStatusEnabled ? "1" : "0"}`,
+      }).catch(() => {});
+      if (!liveStatusEnabled) {
         return;
       }
       timer = setInterval(() => {
@@ -931,7 +1641,7 @@
     }
 
     function refresh(force = false) {
-      if (!diagnosticsVisible && !force) {
+      if (!diagnosticsVisible && !cpuMonitorVisible && !force) {
         return;
       }
       const now = performance.now();
@@ -963,6 +1673,418 @@
     function formatNumber(value) {
       return Number(value || 0).toLocaleString();
     }
+
+    function formatFileBytes(value) {
+      const bytes = Math.max(0, Number(value || 0));
+      if (bytes < 1024) {
+        return `${bytes.toLocaleString()} B`;
+      }
+      const units = ["KB", "MB", "GB"];
+      let scaled = bytes;
+      let unit = -1;
+      do {
+        scaled /= 1024;
+        unit += 1;
+      } while (scaled >= 1024 && unit + 1 < units.length);
+      return `${scaled.toLocaleString(undefined, { maximumFractionDigits: scaled < 10 ? 2 : 1 })} ${units[unit]}`;
+    }
+
+    function normalizeFatPath(path) {
+      const parts = [];
+      for (const part of String(path || "/").replaceAll("\\", "/").split("/")) {
+        if (!part || part === ".") {
+          continue;
+        }
+        if (part === "..") {
+          parts.pop();
+          continue;
+        }
+        parts.push(part);
+      }
+      return `/${parts.join("/")}`;
+    }
+
+    function joinFatPath(base, name) {
+      return normalizeFatPath(`${base === "/" ? "" : base}/${name}`);
+    }
+
+    function parentFatPath(path) {
+      const parts = normalizeFatPath(path).split("/").filter(Boolean);
+      parts.pop();
+      return `/${parts.join("/")}`;
+    }
+
+    function setFileManagerStatus(text, error = false) {
+      fileManagerStatus.textContent = text || "-";
+      fileManagerStatus.style.color = error ? "#8a1f1f" : "#62685d";
+    }
+
+    function setFileManagerBusy(busy, text = "") {
+      fileManagerBusy = Boolean(busy);
+      for (const button of fileManagerPanel.querySelectorAll("button")) {
+        button.disabled = fileManagerBusy;
+      }
+      if (text) {
+        setFileManagerStatus(text);
+      }
+    }
+
+    async function readApiJson(response) {
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch {
+      }
+      if (!response.ok || !payload || payload.ok === false) {
+        throw new Error(payload?.error || `HTTP ${response.status}`);
+      }
+      return payload;
+    }
+
+    function renderFileBreadcrumb() {
+      fileBreadcrumb.replaceChildren();
+      const root = document.createElement("button");
+      root.type = "button";
+      root.textContent = "根目录";
+      root.addEventListener("click", () => loadFat16Directory("/"));
+      fileBreadcrumb.append(root);
+      let path = "";
+      for (const part of fileManagerPath.split("/").filter(Boolean)) {
+        const separator = document.createElement("span");
+        separator.textContent = "/";
+        fileBreadcrumb.append(separator);
+        path += `/${part}`;
+        const target = path;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = part;
+        button.addEventListener("click", () => loadFat16Directory(target));
+        fileBreadcrumb.append(button);
+      }
+      fileUpButton.disabled = fileManagerBusy || fileManagerPath === "/";
+    }
+
+    function downloadFat16File(path) {
+      const anchor = document.createElement("a");
+      anchor.href = `/api/fs/download?${new URLSearchParams({ path })}`;
+      anchor.download = path.split("/").pop() || "download.bin";
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+    }
+
+    async function renameFat16Entry(entry) {
+      const currentName = entry.path.split("/").pop() || entry.name || "";
+      const nextName = window.prompt("输入新名称", currentName);
+      if (!nextName || nextName === currentName) {
+        return;
+      }
+      setFileManagerBusy(true, `正在重命名 ${currentName}…`);
+      try {
+        const body = new URLSearchParams({ path: entry.fullPath, name: nextName });
+        const payload = await readApiJson(await fetch("/api/fs/rename", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+          body
+        }));
+        await loadFat16Directory(fileManagerPath, true);
+        setFileManagerStatus(payload.restarted ? "重命名完成，模拟器已重启" : "重命名完成");
+      } catch (error) {
+        setFileManagerStatus(`重命名失败：${error.message}`, true);
+      } finally {
+        setFileManagerBusy(false);
+        renderFileBreadcrumb();
+      }
+    }
+
+    async function moveFat16Entry(entry) {
+      const destination = window.prompt("移动到完整路径", entry.fullPath);
+      if (!destination || normalizeFatPath(destination) === entry.fullPath) {
+        return;
+      }
+      setFileManagerBusy(true, `正在移动 ${entry.fullPath}…`);
+      try {
+        const body = new URLSearchParams({ path: entry.fullPath, destination: normalizeFatPath(destination) });
+        const payload = await readApiJson(await fetch("/api/fs/move", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+          body
+        }));
+        await loadFat16Directory(fileManagerPath, true);
+        setFileManagerStatus(payload.restarted ? "移动完成，模拟器已重启" : "移动完成");
+      } catch (error) {
+        setFileManagerStatus(`移动失败，事务已回滚：${error.message}`, true);
+      } finally {
+        setFileManagerBusy(false);
+      }
+    }
+
+    async function restoreFat16Entry(entry) {
+      setFileManagerBusy(true, `正在还原 ${entry.fullPath}…`);
+      try {
+        const body = new URLSearchParams({ path: entry.fullPath });
+        const payload = await readApiJson(await fetch("/api/fs/trash/restore", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+          body
+        }));
+        await loadFat16Directory(fileManagerPath, true);
+        setFileManagerStatus(`已还原到 ${payload.result?.destination || entry.originalPath || "原位置"}`);
+      } catch (error) {
+        setFileManagerStatus(`还原失败，事务已回滚：${error.message}`, true);
+      } finally {
+        setFileManagerBusy(false);
+      }
+    }
+
+    async function deleteFat16Entry(entry) {
+      const name = entry.path.split("/").pop() || entry.path;
+      const inTrash = fileManagerPath.toLocaleLowerCase() === "/回收站".toLocaleLowerCase();
+      const detail = entry.directory ? "目录及其中全部内容" : "文件";
+      if (!window.confirm(inTrash ? `确定永久删除${detail}“${name}”吗？` : `确定把${detail}“${name}”移到回收站吗？`)) {
+        return;
+      }
+      setFileManagerBusy(true, `正在删除 ${name}…`);
+      try {
+        const query = new URLSearchParams({
+          path: entry.fullPath,
+          recursive: entry.directory ? "1" : "0",
+          permanent: inTrash ? "1" : "0"
+        });
+        const payload = await readApiJson(await fetch(`/api/fs/entry?${query}`, { method: "DELETE" }));
+        await loadFat16Directory(fileManagerPath, true);
+        setFileManagerStatus(inTrash ? "已永久删除" : "已移到回收站");
+      } catch (error) {
+        setFileManagerStatus(`删除失败：${error.message}`, true);
+      } finally {
+        setFileManagerBusy(false);
+        renderFileBreadcrumb();
+      }
+    }
+
+    function renderFat16Entries(entries) {
+      fileEntries.replaceChildren();
+      const sorted = [...entries].sort((left, right) => {
+        if (Boolean(left.directory) !== Boolean(right.directory)) {
+          return left.directory ? -1 : 1;
+        }
+        return String(left.path).localeCompare(String(right.path), "zh-CN", { sensitivity: "base" });
+      });
+      if (!sorted.length) {
+        const empty = document.createElement("div");
+        empty.className = "file-empty";
+        empty.textContent = "此目录为空，可把文件拖到这里上传。";
+        fileEntries.append(empty);
+        return;
+      }
+      for (const rawEntry of sorted) {
+        const entry = {
+          ...rawEntry,
+          fullPath: normalizeFatPath(rawEntry.path)
+        };
+        const name = entry.path.split("/").pop() || entry.path;
+        const row = document.createElement("div");
+        row.className = "file-entry";
+        row.dataset.path = entry.fullPath;
+        row.dataset.directory = entry.directory ? "1" : "0";
+
+        const main = document.createElement("div");
+        main.className = "file-entry-main";
+        const icon = document.createElement("span");
+        icon.textContent = entry.directory ? "📁" : "📄";
+        const labels = document.createElement("div");
+        labels.className = "file-entry-labels";
+        const nameButton = document.createElement("button");
+        nameButton.type = "button";
+        nameButton.className = "file-entry-name";
+        nameButton.textContent = name;
+        nameButton.title = entry.fullPath;
+        nameButton.addEventListener("click", () => {
+          if (entry.directory) {
+            loadFat16Directory(entry.fullPath);
+          } else {
+            downloadFat16File(entry.fullPath);
+          }
+        });
+        const shortName = document.createElement("span");
+        shortName.className = "file-entry-short";
+        shortName.textContent = entry.shortName || "-";
+        labels.append(nameButton, shortName);
+        main.append(icon, labels);
+
+        const size = document.createElement("span");
+        size.className = "file-entry-size";
+        size.textContent = entry.directory ? "目录" : formatFileBytes(entry.size);
+
+        const actions = document.createElement("div");
+        actions.className = "file-entry-actions";
+        const inTrash = fileManagerPath.toLocaleLowerCase() === "/回收站".toLocaleLowerCase();
+        if (!entry.directory) {
+          const download = document.createElement("button");
+          download.type = "button";
+          download.textContent = "下载";
+          download.addEventListener("click", () => downloadFat16File(entry.fullPath));
+          actions.append(download);
+        }
+        if (inTrash && entry.originalPath) {
+          const restore = document.createElement("button");
+          restore.type = "button";
+          restore.textContent = "还原";
+          restore.title = `还原到 ${entry.originalPath}`;
+          restore.addEventListener("click", () => restoreFat16Entry(entry));
+          actions.append(restore);
+        }
+        const rename = document.createElement("button");
+        rename.type = "button";
+        rename.textContent = "改名";
+        rename.addEventListener("click", () => renameFat16Entry(entry));
+        const move = document.createElement("button");
+        move.type = "button";
+        move.textContent = "移动";
+        move.addEventListener("click", () => moveFat16Entry(entry));
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "删除";
+        remove.addEventListener("click", () => deleteFat16Entry(entry));
+        actions.append(rename, move, remove);
+        row.append(main, size, actions);
+        fileEntries.append(row);
+      }
+    }
+
+    function updateFat16Capacity(capacity) {
+      const total = Math.max(0, Number(capacity?.bytes || 0));
+      const used = Math.max(0, Math.min(total, Number(capacity?.usedBytes || 0)));
+      const percent = total ? used * 100 / total : 0;
+      fileCapacityUsed.style.width = `${percent}%`;
+      fileCapacityText.textContent = `${formatFileBytes(used)} / ${formatFileBytes(total)}，可用 ${formatFileBytes(capacity?.freeBytes || 0)}`;
+    }
+
+    async function loadFat16Directory(path = fileManagerPath, preserveStatus = false) {
+      const target = normalizeFatPath(path);
+      setFileManagerBusy(true, `正在读取 ${target}…`);
+      try {
+        const query = new URLSearchParams({ path: target });
+        const payload = await readApiJson(await fetch(`/api/fs/list?${query}`, { cache: "no-store" }));
+        fileManagerPath = payload.path || target;
+        fileManagerListing = Array.isArray(payload.entries) ? payload.entries : [];
+        renderFileBreadcrumb();
+        renderFat16Entries(fileManagerListing);
+        updateFat16Capacity(payload.capacity);
+        if (!preserveStatus) {
+          setFileManagerStatus(`${fileManagerListing.length} 项 · ${payload.writable ? "可读写" : "只读"}`);
+        }
+      } catch (error) {
+        setFileManagerStatus(`读取失败：${error.message}`, true);
+      } finally {
+        setFileManagerBusy(false);
+        renderFileBreadcrumb();
+      }
+    }
+
+    async function uploadFat16Files(files) {
+      let selected = Array.from(files || []).filter(file => file && file.name);
+      if (!selected.length) {
+        return;
+      }
+      selected = selected.filter(file => {
+        const destination = joinFatPath(fileManagerPath, file.name);
+        const exists = fileManagerListing.some(entry => normalizeFatPath(entry.path).toLocaleLowerCase() === destination.toLocaleLowerCase());
+        return !exists || window.confirm(`“${file.name}”已存在，是否覆盖？`);
+      });
+      if (!selected.length) {
+        return;
+      }
+
+      const manifestBytes = new TextEncoder().encode(JSON.stringify({
+        directory: fileManagerPath,
+        files: selected.map(file => ({ name: file.name, size: file.size }))
+      }));
+      const headerSize = new Uint8Array(4);
+      new DataView(headerSize.buffer).setUint32(0, manifestBytes.length, true);
+      const payloadBlob = new Blob([headerSize, manifestBytes, ...selected], { type: "application/octet-stream" });
+      setFileManagerBusy(true, `正在上传 0%（${selected.length} 个文件）`);
+      try {
+        const payload = await new Promise((resolve, reject) => {
+          const request = new XMLHttpRequest();
+          request.open("POST", "/api/fs/upload-batch");
+          request.responseType = "json";
+          request.upload.addEventListener("progress", event => {
+            if (event.lengthComputable) {
+              setFileManagerStatus(`正在上传 ${Math.min(100, Math.round(event.loaded * 100 / event.total))}%（${selected.length} 个文件）`);
+            }
+          });
+          request.addEventListener("load", () => {
+            const response = request.response;
+            if (request.status >= 200 && request.status < 300 && response?.ok !== false) {
+              resolve(response);
+            } else {
+              reject(new Error(response?.error || `HTTP ${request.status}`));
+            }
+          });
+          request.addEventListener("error", () => reject(new Error("网络传输失败")));
+          request.send(payloadBlob);
+        });
+        setFileManagerStatus(`已事务上传 ${selected.length} 个文件，模拟器${payload.restarted ? "已重启" : "未运行"}`);
+      } catch (error) {
+        setFileManagerStatus(`上传失败，事务已回滚：${error.message}`, true);
+      } finally {
+        setFileManagerBusy(false);
+        fileUploadInput.value = "";
+        await loadFat16Directory(fileManagerPath, true);
+      }
+    }
+
+    async function createFat16Directory() {
+      const name = window.prompt("新目录名称", "新建文件夹");
+      if (!name) {
+        return;
+      }
+      const path = joinFatPath(fileManagerPath, name);
+      setFileManagerBusy(true, `正在创建 ${name}…`);
+      try {
+        const body = new URLSearchParams({ path });
+        const payload = await readApiJson(await fetch("/api/fs/mkdir", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+          body
+        }));
+        await loadFat16Directory(fileManagerPath, true);
+        setFileManagerStatus(payload.restarted ? "目录已创建，模拟器已重启" : "目录已创建");
+      } catch (error) {
+        setFileManagerStatus(`创建失败：${error.message}`, true);
+      } finally {
+        setFileManagerBusy(false);
+        renderFileBreadcrumb();
+      }
+    }
+
+    function setFileManagerVisible(visible) {
+      fileManagerVisible = Boolean(visible);
+      document.body.classList.toggle("show-files", fileManagerVisible);
+      fileManagerPanel.setAttribute("aria-hidden", fileManagerVisible ? "false" : "true");
+      fileManagerToggle.setAttribute("aria-pressed", fileManagerVisible ? "true" : "false");
+      fileManagerToggle.textContent = fileManagerVisible ? "Hide Files" : "Files";
+      if (fileManagerVisible) {
+        releaseAllInputs(false);
+        loadFat16Directory(fileManagerPath);
+        fileManagerClose.focus();
+      } else {
+        app.focus();
+      }
+    }
+
+    window.DREAM9288T_FILE_MANAGER = {
+      open: () => setFileManagerVisible(true),
+      close: () => setFileManagerVisible(false),
+      refresh: () => loadFat16Directory(fileManagerPath),
+      snapshot: () => ({
+        visible: fileManagerVisible,
+        busy: fileManagerBusy,
+        path: fileManagerPath,
+        entries: fileManagerListing.map(entry => ({ ...entry }))
+      })
+    };
 
     function formatRate(value, suffix) {
       const number = Number(value || 0);
@@ -1233,6 +2355,11 @@
       audioQueue = [];
       audioUsingMediaSource = false;
       audioPlaybackBackend = "";
+      audioWavStreaming = false;
+      audioWavFormat = null;
+      audioWavCarry = new Uint8Array(0);
+      audioWavNextStartTime = 0;
+      audioWavStarted = false;
       if (audioMediaSource && audioMediaSource.readyState === "open") {
         try {
           audioMediaSource.endOfStream();
@@ -1270,7 +2397,7 @@
         type: audioMimeForKind(audioKind),
       }));
       audioElement.muted = false;
-      audioElement.volume = 1;
+      audioElement.volume = Number(audioVolume.value) / 100;
       audioElement.src = audioPlaybackObjectUrl;
       audioElement.currentTime = 0;
       audioPlaybackBackend = "media-element";
@@ -1279,6 +2406,8 @@
         audioPlayStartCount += 1;
         audioLastError = "";
         audioLastDecodedDuration = duration || audioLastDecodedDuration;
+        audioPlaybackStartedAt = performance.now();
+        audioPlaybackFinishedAt = 0;
         audioMetricBase = `${audioKindName(audioKind)} #${audioChunkCount} ${formatNumber(audioByteCount)}B media ${duration ? duration.toFixed(3) + "s" : "play"}`;
         updateAudioMetric();
       };
@@ -1356,6 +2485,9 @@
       const audioContextCtor = window.AudioContext || window.webkitAudioContext;
       if (!audioContext && audioContextCtor) {
         audioContext = new audioContextCtor();
+        audioGainNode = audioContext.createGain();
+        audioGainNode.gain.value = Number(audioVolume.value) / 100;
+        audioGainNode.connect(audioContext.destination);
       }
       if (audioContext && audioUnlocked && audioContext.state === "suspended") {
         audioContext.resume().catch(() => {});
@@ -1363,13 +2495,279 @@
       return audioContext;
     }
 
-    function scheduleDecodeAudio(delayMs = audioDecodeQuietMs) {
+    function audioDecodeQuietMs(kind = audioKind) {
+      return audioDecodeQuietMsByKind[Number(kind || 0)] || audioDecodeFallbackQuietMs;
+    }
+
+    function concatAudioBytes(first, second) {
+      if (!first.byteLength) {
+        return second.slice();
+      }
+      const merged = new Uint8Array(first.byteLength + second.byteLength);
+      merged.set(first, 0);
+      merged.set(second, first.byteLength);
+      return merged;
+    }
+
+    function wavHeaderStart(bytes) {
+      for (let index = 0; index + 3 < bytes.byteLength; index += 1) {
+        if (bytes[index] !== 0x52 || bytes[index + 1] !== 0x49 || bytes[index + 2] !== 0x46 || bytes[index + 3] !== 0x46) {
+          continue;
+        }
+        if (index + 12 > bytes.byteLength) {
+          return index;
+        }
+        if (bytes[index + 8] === 0x57 && bytes[index + 9] === 0x41 && bytes[index + 10] === 0x56 && bytes[index + 11] === 0x45) {
+          return index;
+        }
+      }
+      return -1;
+    }
+
+    function parsePcmWavHeader(bytes) {
+      if (bytes.byteLength < 44 || wavHeaderStart(bytes) !== 0) {
+        return null;
+      }
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      let offset = 12;
+      let format = null;
+      while (offset + 8 <= bytes.byteLength && offset < 256) {
+        const chunkSize = view.getUint32(offset + 4, true);
+        const isFormat = bytes[offset] === 0x66 && bytes[offset + 1] === 0x6d && bytes[offset + 2] === 0x74 && bytes[offset + 3] === 0x20;
+        const isData = bytes[offset] === 0x64 && bytes[offset + 1] === 0x61 && bytes[offset + 2] === 0x74 && bytes[offset + 3] === 0x61;
+        if (isFormat) {
+          if (offset + 24 > bytes.byteLength) {
+            return null;
+          }
+          format = {
+            encoding: view.getUint16(offset + 8, true),
+            channels: view.getUint16(offset + 10, true),
+            sampleRate: view.getUint32(offset + 12, true),
+            bits: view.getUint16(offset + 22, true),
+          };
+        } else if (isData && format) {
+          format.dataOffset = offset + 8;
+          const supported = format.encoding === 1 && (format.channels === 1 || format.channels === 2) &&
+            (format.bits === 8 || format.bits === 16) && format.sampleRate >= 4000 && format.sampleRate <= 96000;
+          return supported ? format : null;
+        }
+        offset += 8 + chunkSize + (chunkSize & 1);
+      }
+      return null;
+    }
+
+    function playWavPcmBytes(bytes) {
+      const format = audioWavFormat;
+      const context = ensureAudioContext();
+      if (!format || !context || context.state !== "running") {
+        return 0;
+      }
+      const bytesPerSample = format.bits / 8;
+      const frameBytes = bytesPerSample * format.channels;
+      const frameCount = Math.floor(bytes.byteLength / frameBytes);
+      if (!frameCount) {
+        return 0;
+      }
+      const buffer = context.createBuffer(format.channels, frameCount, format.sampleRate);
+      const view = new DataView(bytes.buffer, bytes.byteOffset, frameCount * frameBytes);
+      for (let channel = 0; channel < format.channels; channel += 1) {
+        const samples = buffer.getChannelData(channel);
+        for (let frame = 0; frame < frameCount; frame += 1) {
+          const sampleOffset = (frame * format.channels + channel) * bytesPerSample;
+          samples[frame] = format.bits === 8
+            ? (view.getUint8(sampleOffset) - 128) / 128
+            : view.getInt16(sampleOffset, true) / 32768;
+        }
+      }
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(audioGainNode || context.destination);
+      const startAt = Math.max(audioWavNextStartTime, context.currentTime + 0.025);
+      audioWavNextStartTime = startAt + buffer.duration;
+      activeAudioSources.add(source);
+      source.onended = () => {
+        activeAudioSources.delete(source);
+        if (!activeAudioSources.size) {
+          audioPlaybackFinishedAt = performance.now();
+        }
+      };
+      source.start(startAt);
+      audioLastDecodedDuration += buffer.duration;
+      if (!audioWavStarted) {
+        audioWavStarted = true;
+        audioDecodeSuccessCount += 1;
+        audioPlayStartCount += 1;
+        audioDecodeSucceededForGeneration = true;
+        audioPlaybackStartedAt = performance.now();
+        audioPlaybackFinishedAt = 0;
+        audioPlaybackBackend = "web-audio-stream";
+      }
+      audioMetricBase = `WAV #${audioChunkCount} ${formatNumber(audioByteCount)}B streaming ${audioLastDecodedDuration.toFixed(3)}s`;
+      updateAudioMetric();
+      return frameCount * frameBytes;
+    }
+
+    function drainWavPcmCarry(final = false) {
+      if (!audioWavStreaming || !audioWavFormat || !audioWavCarry.byteLength) {
+        return;
+      }
+      const nextHeader = wavHeaderStart(audioWavCarry);
+      if (nextHeader === 0) {
+        const nextFormat = parsePcmWavHeader(audioWavCarry);
+        if (!nextFormat) {
+          return;
+        }
+        audioWavFormat = nextFormat;
+        audioWavCarry = audioWavCarry.slice(nextFormat.dataOffset);
+        drainWavPcmCarry(final);
+        return;
+      }
+      const frameBytes = audioWavFormat.channels * (audioWavFormat.bits / 8);
+      const safeLength = nextHeader > 0
+        ? nextHeader
+        : Math.max(0, audioWavCarry.byteLength - (final ? 0 : 15));
+      const playableLength = Math.floor(safeLength / frameBytes) * frameBytes;
+      if (playableLength > 0) {
+        playWavPcmBytes(audioWavCarry.subarray(0, playableLength));
+        audioWavCarry = audioWavCarry.slice(playableLength);
+      }
+      if (nextHeader > 0 && playableLength === nextHeader) {
+        drainWavPcmCarry(final);
+      }
+    }
+
+    function appendWavPcmStream(bytes) {
+      if (!audioWavStreaming) {
+        const format = parsePcmWavHeader(bytes);
+        const context = ensureAudioContext();
+        if (!format || !context || context.state !== "running") {
+          return false;
+        }
+        audioWavStreaming = true;
+        audioWavFormat = format;
+        audioWavCarry = bytes.slice(format.dataOffset);
+        audioWavNextStartTime = 0;
+        audioWavStarted = false;
+      } else {
+        audioWavCarry = concatAudioBytes(audioWavCarry, bytes);
+      }
+      drainWavPcmCarry(false);
+      return true;
+    }
+
+    function scheduleDecodeAudio(delayMs = audioDecodeQuietMs()) {
       clearTimeout(audioDecodeTimer);
       audioDecodeTimer = setTimeout(decodeBufferedAudio, delayMs);
     }
 
+    function readMidiVariableLength(bytes, state) {
+      let value = 0;
+      for (let count = 0; count < 4 && state.offset < state.end; count += 1) {
+        const byte = bytes[state.offset++];
+        value = (value << 7) | (byte & 0x7f);
+        if ((byte & 0x80) === 0) {
+          break;
+        }
+      }
+      return value;
+    }
+
+    function playMidiBytes(bytes) {
+      if (bytes.length < 14 || String.fromCharCode(...bytes.slice(0, 4)) !== "MThd") {
+        return false;
+      }
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const headerLength = view.getUint32(4, false);
+      const trackCount = view.getUint16(10, false);
+      const division = view.getUint16(12, false) & 0x7fff;
+      if (!division || headerLength < 6) {
+        return false;
+      }
+      let offset = 8 + headerLength;
+      const notes = [];
+      for (let track = 0; track < trackCount && offset + 8 <= bytes.length; track += 1) {
+        if (String.fromCharCode(...bytes.slice(offset, offset + 4)) !== "MTrk") {
+          break;
+        }
+        const length = view.getUint32(offset + 4, false);
+        const state = { offset: offset + 8, end: Math.min(bytes.length, offset + 8 + length) };
+        let ticks = 0;
+        let running = 0;
+        const active = new Map();
+        while (state.offset < state.end) {
+          ticks += readMidiVariableLength(bytes, state);
+          let statusByte = bytes[state.offset++];
+          if (statusByte < 0x80) {
+            state.offset -= 1;
+            statusByte = running;
+          } else if (statusByte < 0xf0) {
+            running = statusByte;
+          }
+          if (statusByte === 0xff) {
+            state.offset += 1;
+            const size = readMidiVariableLength(bytes, state);
+            state.offset = Math.min(state.end, state.offset + size);
+            continue;
+          }
+          if (statusByte === 0xf0 || statusByte === 0xf7) {
+            state.offset = Math.min(state.end, state.offset + readMidiVariableLength(bytes, state));
+            continue;
+          }
+          const command = statusByte & 0xf0;
+          const channel = statusByte & 0x0f;
+          const data1 = bytes[state.offset++] || 0;
+          const oneByte = command === 0xc0 || command === 0xd0;
+          const data2 = oneByte ? 0 : (bytes[state.offset++] || 0);
+          const key = `${channel}:${data1}`;
+          if (command === 0x90 && data2 > 0) {
+            active.set(key, { note: data1, velocity: data2, start: ticks });
+          } else if (command === 0x80 || (command === 0x90 && data2 === 0)) {
+            const note = active.get(key);
+            if (note) {
+              notes.push({ ...note, end: Math.max(ticks, note.start + 1) });
+              active.delete(key);
+            }
+          }
+        }
+        offset = state.end;
+      }
+      const context = ensureAudioContext();
+      if (!context || !notes.length || context.state !== "running") {
+        return false;
+      }
+      const secondsPerTick = 0.5 / division;
+      const startAt = context.currentTime + 0.05;
+      let duration = 0;
+      for (const note of notes.slice(0, 512)) {
+        const start = note.start * secondsPerTick;
+        const end = Math.max(start + 0.03, note.end * secondsPerTick);
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        oscillator.frequency.value = 440 * Math.pow(2, (note.note - 69) / 12);
+        gain.gain.setValueAtTime(Math.max(0.015, note.velocity / 127 * 0.12), startAt + start);
+        gain.gain.exponentialRampToValueAtTime(0.001, startAt + end);
+        oscillator.connect(gain);
+        gain.connect(audioGainNode || context.destination);
+        activeAudioSources.add(oscillator);
+        oscillator.onended = () => activeAudioSources.delete(oscillator);
+        oscillator.start(startAt + start);
+        oscillator.stop(startAt + end + 0.02);
+        duration = Math.max(duration, end);
+      }
+      audioLastDecodedDuration = duration;
+      audioPlaybackStartedAt = performance.now();
+      audioPlaybackFinishedAt = 0;
+      audioPlaybackBackend = "web-midi-synth";
+      audioPlayStartCount += 1;
+      return true;
+    }
+
     function decodeBufferedAudio() {
       audioDecodeTimer = 0;
+      if (audioWavStreaming) {
+        drainWavPcmCarry(true);
+        return;
+      }
       if (!audioDecodeChunks.length) {
         return;
       }
@@ -1387,6 +2785,17 @@
       }
       if (Number(audioKind || 0) === 2) {
         merged = normalizeWavBytes(merged);
+      }
+      if (Number(audioKind || 0) === 4 && playMidiBytes(merged)) {
+        audioMetricBase = `MIDI #${audioChunkCount} ${formatNumber(audioByteCount)}B synthesized`;
+        updateAudioMetric();
+        return;
+      }
+      if (Number(audioKind || 0) === 3) {
+        playAudioBlob(merged, 0);
+        audioMetricBase = `WMA #${audioChunkCount} ${formatNumber(audioByteCount)}B system codec`;
+        updateAudioMetric();
+        return;
       }
       if (audioDecodeSucceededForGeneration && total <= 64) {
         audioIgnoredDecodeError = `ignored ${formatNumber(total)}B tail`;
@@ -1409,10 +2818,15 @@
           if (context.state === "running") {
             const source = context.createBufferSource();
             source.buffer = buffer;
-            source.connect(context.destination);
+            source.connect(audioGainNode || context.destination);
             activeAudioSources.add(source);
-            source.onended = () => activeAudioSources.delete(source);
+            source.onended = () => {
+              activeAudioSources.delete(source);
+              audioPlaybackFinishedAt = performance.now();
+            };
             source.start();
+            audioPlaybackStartedAt = performance.now();
+            audioPlaybackFinishedAt = 0;
             audioPlayStartCount += 1;
             audioPlaybackBackend = "web-audio";
             audioMetricBase = `${audioKindName(audioKind)} #${audioChunkCount} ${formatNumber(audioByteCount)}B decoded ${buffer.duration.toFixed(3)}s`;
@@ -1433,7 +2847,7 @@
           audioDecodeChunks = [merged, ...audioDecodeChunks];
           audioMetricBase = `${audioKindName(audioKind)} #${audioChunkCount} ${formatNumber(audioByteCount)}B ${audioLastError}`;
           updateAudioMetric();
-          scheduleDecodeAudio(Math.min(5000, audioDecodeQuietMs + audioDecodeRetryCount * 300));
+          scheduleDecodeAudio(Math.min(5000, audioDecodeQuietMs() + audioDecodeRetryCount * 300));
         });
     }
 
@@ -1471,6 +2885,10 @@
         unlockAudioPlayback();
         return;
       }
+      if (Number(audioKind || kind || 0) === 2 && appendWavPcmStream(bytes)) {
+        scheduleDecodeAudio();
+        return;
+      }
       audioDecodeChunks.push(bytes);
       scheduleDecodeAudio();
     }
@@ -1503,6 +2921,10 @@
     }
 
     function ensureAudioSocket() {
+      if (!previewSessionGranted) {
+        closeAudioSocket();
+        return false;
+      }
       if (!browserVs1003AudioEnabled) {
         closeAudioSocket();
         closeAudioPipeline();
@@ -1578,6 +3000,113 @@
       }
     }
 
+    function setCpuMonitorVisible(visible) {
+      cpuMonitorVisible = Boolean(visible);
+      document.body.classList.toggle("show-cpu", cpuMonitorVisible);
+      cpuMonitorToggle.setAttribute("aria-pressed", cpuMonitorVisible ? "true" : "false");
+      cpuMonitorToggle.textContent = "CPU View";
+      cpuMonitor.setAttribute("aria-hidden", cpuMonitorVisible ? "false" : "true");
+      setTimer();
+      if (cpuMonitorVisible) {
+        refresh(true);
+      }
+    }
+
+    function drawCpuScope(rateValue) {
+      const value = Math.max(0, Number(rateValue) || 0);
+      if (Number.isFinite(value)) {
+        cpuRateSamples.push(value);
+        if (cpuRateSamples.length > 72) {
+          cpuRateSamples.shift();
+        }
+      }
+      const width = cpuScope.width;
+      const height = cpuScope.height;
+      cpuScopeCtx.clearRect(0, 0, width, height);
+      cpuScopeCtx.strokeStyle = "rgba(210, 214, 205, 0.13)";
+      cpuScopeCtx.lineWidth = 1;
+      for (let x = 0; x <= width; x += 42) {
+        cpuScopeCtx.beginPath();
+        cpuScopeCtx.moveTo(x, 0);
+        cpuScopeCtx.lineTo(x, height);
+        cpuScopeCtx.stroke();
+      }
+      for (let y = 0; y <= height; y += 18) {
+        cpuScopeCtx.beginPath();
+        cpuScopeCtx.moveTo(0, y);
+        cpuScopeCtx.lineTo(width, y);
+        cpuScopeCtx.stroke();
+      }
+      if (cpuRateSamples.length < 2) {
+        return;
+      }
+      const minimum = Math.min(...cpuRateSamples);
+      const maximum = Math.max(...cpuRateSamples);
+      const range = Math.max(1, maximum - minimum);
+      cpuScopeCtx.beginPath();
+      cpuScopeCtx.strokeStyle = "#e3e6df";
+      cpuScopeCtx.shadowColor = "#ffffff";
+      cpuScopeCtx.shadowBlur = 3;
+      cpuScopeCtx.lineWidth = 1.5;
+      cpuRateSamples.forEach((sample, index) => {
+        const x = index * width / Math.max(1, cpuRateSamples.length - 1);
+        const y = height - 4 - (sample - minimum) * (height - 8) / range;
+        if (index === 0) {
+          cpuScopeCtx.moveTo(x, y);
+        } else {
+          cpuScopeCtx.lineTo(x, y);
+        }
+      });
+      cpuScopeCtx.stroke();
+      cpuScopeCtx.shadowBlur = 0;
+      cpuScope.title = `Emulator throughput ${formatRate(value, " step/s")} (range ${formatRate(minimum, "")}–${formatRate(maximum, "")})`;
+    }
+
+    function updateCpuMonitor(data) {
+      if (!cpuMonitorVisible || !data) {
+        return;
+      }
+      const metrics = data.metrics || {};
+      setText(cpuLivePc, data.pc);
+      setText(cpuLivePsr, data.psr);
+      const stepsPerSecond = Number(metrics.stepsPerSec || 0);
+      const peripheralCyclesPerSecond = Number(metrics.peripheralCyclesPerSec || 0);
+      setText(cpuLiveRate, formatRate(stepsPerSecond, " step/s"));
+      setText(cpuLiveHardware, peripheralCyclesPerSecond >= 1000000
+        ? `${(peripheralCyclesPerSecond / 1000000).toFixed(2)} MHz`
+        : formatRate(peripheralCyclesPerSecond, " Hz"));
+      setText(cpuLiveSteps, formatNumber(data.executedSteps));
+      setText(cpuLiveFrame, formatNumber(data.frame && data.frame.count));
+      const inputStampCount = Number(metrics.inputStampCount || 0);
+      const audioByteCount = Number(metrics.vs1003AudioBytes || 0);
+      const activity = {
+        run: data.status === "running" && !data.halted && !data.faulted,
+        peripheral: peripheralCyclesPerSecond > 0,
+        lcd: Number(metrics.lcdcFramesPerSec || 0) > 0,
+        input: cpuLastInputStampCount !== null && inputStampCount !== cpuLastInputStampCount,
+        audio: cpuLastAudioByteCount !== null && audioByteCount !== cpuLastAudioByteCount,
+        halt: Boolean(data.halted || data.faulted),
+      };
+      cpuPipelineStages.forEach(stage => stage.classList.toggle("active", Boolean(activity[stage.dataset.signal])));
+      cpuLastInputStampCount = inputStampCount;
+      cpuLastAudioByteCount = audioByteCount;
+      drawCpuScope(stepsPerSecond);
+
+      const registers = Array.isArray(data.regs) ? data.regs.slice(0, 8) : [];
+      const registerNodes = registers.map((value, index) => {
+        const node = document.createElement("span");
+        node.textContent = `R${index} ${value}`;
+        if (cpuLastRegisters[index] !== undefined && cpuLastRegisters[index] !== value) {
+          node.className = "changed";
+        }
+        return node;
+      });
+      cpuRegisters.replaceChildren(...registerNodes);
+      cpuLastRegisters = registers;
+      const hotspots = String(metrics.pcHotspots || "-").split(",").slice(0, 4).join("  ");
+      setText(cpuHotspots, `HOTSPOT ${hotspots}`);
+    }
+
     function layoutRect(node) {
       if (!node) {
         return null;
@@ -1617,6 +3146,10 @@
       const keyboardCanScroll = keyboardZoneRect &&
         keyboardStyle.overflowY !== "visible" &&
         keyboardZoneRect.scrollHeight >= keyboardZoneRect.clientHeight;
+      const screenScaleX = screenWrapRect ? screenWrapRect.width / Math.max(1, screen.width) : 0;
+      const screenScaleY = screenWrapRect ? screenWrapRect.height / Math.max(1, screen.height) : 0;
+      const screenIntegerScale = Number.isInteger(screenScaleX) &&
+        Number.isInteger(screenScaleY) && screenScaleX === screenScaleY;
       return {
         viewport: {
           width: window.innerWidth,
@@ -1640,6 +3173,7 @@
             screenWrapRect.top >= screenZoneRect.top - epsilon &&
             screenWrapRect.right <= screenZoneRect.right + epsilon &&
             screenWrapRect.bottom <= screenZoneRect.bottom + epsilon),
+          screenUsesIntegerScale: screenIntegerScale,
           keyboardPanelStartsInsideZone: Boolean(keyboardPanelRect && keyboardZoneRect &&
             keyboardPanelRect.left >= keyboardZoneRect.left - epsilon &&
             keyboardPanelRect.top >= keyboardZoneRect.top - epsilon &&
@@ -1743,26 +3277,40 @@
         throw new Error("bad raw frame size");
       }
       const expectedLength = width * height * 3;
+      const packed2bppLength = Math.ceil(width * height / 4);
       const availableLength = payloadLength || expectedLength;
+      const packed2bpp = availableLength === packed2bppLength;
       if (
         payloadOffset < 0 ||
-        availableLength < expectedLength ||
-        payloadOffset + expectedLength > buffer.byteLength
+        (!packed2bpp && availableLength < expectedLength) ||
+        payloadOffset + (packed2bpp ? packed2bppLength : expectedLength) > buffer.byteLength
       ) {
         throw new Error("short raw frame");
       }
-      const rgb = new Uint8Array(buffer, payloadOffset, expectedLength);
       applyScreenSize(width, height);
       if (!screenImageData || screenImageData.width !== width || screenImageData.height !== height) {
         screenImageData = screenCtx.createImageData(width, height);
       }
       const imageData = screenImageData;
       const data = imageData.data;
-      for (let src = 0, dst = 0; src < width * height * 3; src += 3, dst += 4) {
-        data[dst] = rgb[src];
-        data[dst + 1] = rgb[src + 1];
-        data[dst + 2] = rgb[src + 2];
-        data[dst + 3] = 255;
+      if (packed2bpp) {
+        const packed = new Uint8Array(buffer, payloadOffset, packed2bppLength);
+        const pixelCount = width * height;
+        for (let pixel = 0, dst = 0; pixel < pixelCount; pixel += 1, dst += 4) {
+          const gray = ((packed[pixel >> 2] >> (6 - (pixel & 3) * 2)) & 3) * 85;
+          data[dst] = gray;
+          data[dst + 1] = gray;
+          data[dst + 2] = gray;
+          data[dst + 3] = 255;
+        }
+      } else {
+        const rgb = new Uint8Array(buffer, payloadOffset, expectedLength);
+        for (let src = 0, dst = 0; src < expectedLength; src += 3, dst += 4) {
+          data[dst] = rgb[src];
+          data[dst + 1] = rgb[src + 1];
+          data[dst + 2] = rgb[src + 2];
+          data[dst + 3] = 255;
+        }
       }
       screenCtx.putImageData(imageData, 0, 0);
       finishFrame(nextFrame, source, generation);
@@ -1823,7 +3371,7 @@
 
     function scheduleFrameSocketReconnect() {
       clearTimeout(frameSocketReconnectTimer);
-      if (!rawFramePathSelected() || !("WebSocket" in window)) {
+      if (!previewWindowActive || document.visibilityState === "hidden" || !rawFramePathSelected() || !("WebSocket" in window)) {
         return;
       }
       frameSocketReconnectTimer = setTimeout(() => {
@@ -1834,7 +3382,7 @@
     }
 
     function ensureFrameSocket() {
-      if (!rawFramePathSelected() || !("WebSocket" in window)) {
+      if (!previewSessionGranted || !previewWindowActive || document.visibilityState === "hidden" || !rawFramePathSelected() || !("WebSocket" in window)) {
         closeFrameSocket();
         return;
       }
@@ -1924,6 +3472,10 @@
     }
 
     function ensureInputSocket() {
+      if (!previewSessionGranted) {
+        closeInputSocket();
+        return false;
+      }
       if (!("WebSocket" in window)) {
         inputTransport = "http";
         updateInputMetric();
@@ -2042,6 +3594,7 @@
       if (!data) {
         return;
       }
+      updateCpuMonitor(data);
       runState.className = `badge ${data.status || ""}`;
       runState.textContent = data.status || "Waiting";
       setText(pc, data.pc);
@@ -2291,6 +3844,9 @@
     }
 
     function sendInputHttp(body, clientUs, keepalive = true) {
+      if (!previewSessionGranted) {
+        return;
+      }
       inputTransport = "http";
       updateInputMetric();
       fetch("/input", {
@@ -2428,6 +3984,13 @@
     }
 
     function handleKey(event, isDown) {
+      if (fileManagerVisible) {
+        if (isDown && event.code === "Escape") {
+          event.preventDefault();
+          setFileManagerVisible(false);
+        }
+        return;
+      }
       if (isEditableTarget(event.target)) {
         return;
       }
@@ -2521,6 +4084,90 @@
       }
     }
 
+    let currentDeviceState = {
+      powered: true,
+      lightOn: true,
+      brightness: 100,
+      batteryPercent: 100,
+      charging: false,
+      externalPower: false
+    };
+
+    function applyDeviceState(state) {
+      currentDeviceState = { ...currentDeviceState, ...state };
+      const visibleBrightness = currentDeviceState.lightOn ? currentDeviceState.brightness : 12;
+      screen.style.filter = `brightness(${visibleBrightness}%)`;
+      deviceLight.classList.toggle("active", currentDeviceState.lightOn);
+      lightKey.classList.toggle("active", currentDeviceState.lightOn);
+      deviceCharging.checked = currentDeviceState.charging;
+      deviceExternalPower.checked = currentDeviceState.externalPower;
+      deviceBrightness.value = String(currentDeviceState.brightness);
+      deviceBrightnessValue.textContent = `${currentDeviceState.brightness}%`;
+      deviceBattery.value = String(currentDeviceState.batteryPercent);
+      deviceBatteryValue.textContent = `${currentDeviceState.batteryPercent}%`;
+      const supply = currentDeviceState.externalPower ? "外接电源" : "电池";
+      const charge = currentDeviceState.charging ? "，充电中" : "";
+      deviceSummary.textContent = `${supply}${charge} · ${currentDeviceState.batteryPercent}% · 电源状态由固件控制`;
+    }
+
+    async function loadDeviceState() {
+      try {
+        applyDeviceState(await readApiJson(await fetch("/api/device/state", { cache: "no-store" })));
+      } catch (error) {
+        deviceSummary.textContent = `设备状态不可用：${error.message}`;
+      }
+    }
+
+    async function saveDeviceState(changes) {
+      applyDeviceState(changes);
+      try {
+        const body = new URLSearchParams();
+        for (const [key, value] of Object.entries(changes)) {
+          body.set(key, String(value));
+        }
+        applyDeviceState(await readApiJson(await fetch("/api/device/state", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+          body
+        })));
+      } catch (error) {
+        deviceSummary.textContent = `保存失败：${error.message}`;
+      }
+    }
+
+    function setDevicePanelVisible(visible) {
+      devicePanel.classList.toggle("open", visible);
+      devicePanel.setAttribute("aria-hidden", visible ? "false" : "true");
+      if (visible) {
+        loadDeviceState();
+      }
+    }
+
+    function updateAudioVolume() {
+      const level = Number(audioVolume.value) / 100;
+      audioVolumeValue.textContent = `${Math.round(level * 100)}%`;
+      audioElement.volume = level;
+      if (audioGainNode) {
+        audioGainNode.gain.value = level;
+      }
+    }
+
+    function formatAudioTime(seconds) {
+      const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+      const minutes = Math.floor(safe / 60);
+      return `${minutes}:${String(Math.floor(safe % 60)).padStart(2, "0")}`;
+    }
+
+    function updateAudioProgress() {
+      const duration = Number(audioLastDecodedDuration || audioElement.duration || 0);
+      let current = Number(audioElement.currentTime || 0);
+      if (audioPlaybackBackend.startsWith("web-") && audioPlaybackStartedAt) {
+        const end = audioPlaybackFinishedAt || performance.now();
+        current = Math.min(duration || Infinity, Math.max(0, (end - audioPlaybackStartedAt) / 1000));
+      }
+      audioProgress.textContent = `播放进度 ${formatAudioTime(current)} / ${formatAudioTime(duration)}`;
+    }
+
     pauseButton.addEventListener("click", () => {
       paused = !paused;
       pauseButton.textContent = paused ? "Resume" : "Pause";
@@ -2545,8 +4192,55 @@
     if (params.get("diagnostics") === "1") {
       diagnosticsVisible = true;
     }
+    if (params.get("files") === "1") {
+      fileManagerVisible = true;
+    }
 
     diagnosticsToggle.addEventListener("click", () => setDiagnosticsVisible(!diagnosticsVisible));
+    cpuMonitorToggle.addEventListener("click", () => setCpuMonitorVisible(!cpuMonitorVisible));
+    deviceToggle.addEventListener("click", () => setDevicePanelVisible(!devicePanel.classList.contains("open")));
+    devicePower.addEventListener("click", () => {
+      const source = `device:power:${Date.now()}`;
+      pressInputSource(source, "4:7");
+      setTimeout(() => finishReleaseInputSource(source), 900);
+      setDevicePanelVisible(false);
+    });
+    deviceLight.addEventListener("click", () => saveDeviceState({ lightOn: !currentDeviceState.lightOn }));
+    lightKey.addEventListener("click", () => saveDeviceState({ lightOn: !currentDeviceState.lightOn }));
+    deviceCharging.addEventListener("change", () => saveDeviceState({ charging: deviceCharging.checked }));
+    deviceExternalPower.addEventListener("change", () => saveDeviceState({ externalPower: deviceExternalPower.checked }));
+    deviceBrightness.addEventListener("input", () => applyDeviceState({ brightness: Number(deviceBrightness.value) }));
+    deviceBrightness.addEventListener("change", () => saveDeviceState({ brightness: Number(deviceBrightness.value) }));
+    deviceBattery.addEventListener("input", () => applyDeviceState({ batteryPercent: Number(deviceBattery.value) }));
+    deviceBattery.addEventListener("change", () => saveDeviceState({ batteryPercent: Number(deviceBattery.value) }));
+    audioVolume.addEventListener("input", updateAudioVolume);
+    fileManagerToggle.addEventListener("click", () => setFileManagerVisible(!fileManagerVisible));
+    fileManagerClose.addEventListener("click", () => setFileManagerVisible(false));
+    fileManagerScrim.addEventListener("click", () => setFileManagerVisible(false));
+    fileUpButton.addEventListener("click", () => loadFat16Directory(parentFatPath(fileManagerPath)));
+    fileRefreshButton.addEventListener("click", () => loadFat16Directory(fileManagerPath));
+    fileUploadButton.addEventListener("click", () => fileUploadInput.click());
+    fileUploadInput.addEventListener("change", () => uploadFat16Files(fileUploadInput.files));
+    fileMkdirButton.addEventListener("click", createFat16Directory);
+    for (const eventName of ["dragenter", "dragover"]) {
+      fileDropZone.addEventListener(eventName, event => {
+        event.preventDefault();
+        if (!fileManagerBusy) {
+          fileDropZone.classList.add("dragging");
+        }
+      });
+    }
+    for (const eventName of ["dragleave", "drop"]) {
+      fileDropZone.addEventListener(eventName, event => {
+        event.preventDefault();
+        fileDropZone.classList.remove("dragging");
+      });
+    }
+    fileDropZone.addEventListener("drop", event => {
+      if (!fileManagerBusy) {
+        uploadFat16Files(event.dataTransfer?.files);
+      }
+    });
     refreshButton.addEventListener("click", () => refresh(true));
     imagePath.addEventListener("change", () => {
       closeFrameSocket();
@@ -2561,6 +4255,7 @@
     window.addEventListener("keyup", event => handleKey(event, false), true);
     for (const node of keyNodes) {
       const matrix = node.dataset.matrix;
+      const minHoldMs = Math.max(pointerMinHoldMs, Number(node.dataset.minHoldMs) || 0);
       node.addEventListener("pointerdown", event => {
         event.preventDefault();
         capturePointerSource(node, event);
@@ -2568,16 +4263,17 @@
       });
       node.addEventListener("pointerup", event => {
         event.preventDefault();
-        releaseMatrix(matrix, `pointer:${event.pointerId}:${matrix}`);
+        releaseInputSource(`pointer:${event.pointerId}:${matrix}`, minHoldMs);
+        app.focus();
       });
       node.addEventListener("pointercancel", event => {
         event.preventDefault();
-        releasePointerInputs(event.pointerId);
+        releasePointerInputs(event.pointerId, minHoldMs);
       });
-      node.addEventListener("lostpointercapture", event => releasePointerInputs(event.pointerId));
+      node.addEventListener("lostpointercapture", event => releasePointerInputs(event.pointerId, minHoldMs));
       node.addEventListener("pointerleave", event => {
         if (event.buttons) {
-          releasePointerInputs(event.pointerId);
+          releasePointerInputs(event.pointerId, minHoldMs);
         }
       });
     }
@@ -2604,19 +4300,40 @@
       });
     }
     window.addEventListener("blur", () => releaseAllInputs(false));
-    window.addEventListener("pagehide", () => releaseAllInputs(true));
-    window.addEventListener("beforeunload", () => releaseAllInputs(true));
+    window.addEventListener("blur", () => {
+      previewWindowActive = false;
+      closeFrameSocket();
+    });
+    window.addEventListener("focus", () => {
+      previewWindowActive = true;
+      ensureFrameSocket();
+    });
+    window.addEventListener("pagehide", () => {
+      releaseAllInputs(true);
+      releasePreviewSession();
+    });
+    window.addEventListener("beforeunload", () => {
+      releaseAllInputs(true);
+      releasePreviewSession();
+    });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") {
         releaseAllInputs(true);
+        closeFrameSocket();
+      } else {
+        previewWindowActive = true;
+        ensureFrameSocket();
       }
     });
 
     setDiagnosticsVisible(diagnosticsVisible);
+    setCpuMonitorVisible(cpuMonitorVisible);
+    setFileManagerVisible(fileManagerVisible);
+    loadDeviceState();
+    updateAudioVolume();
+    setInterval(updateAudioProgress, 250);
     updateKeyUi();
-    ensureInputSocket();
-    ensureFrameSocket();
-    ensureAudioSocket();
+    claimPreviewSession();
     app.focus();
   </script>
 </body>

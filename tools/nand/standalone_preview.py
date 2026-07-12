@@ -15,7 +15,6 @@ import struct
 import sys
 import threading
 import time
-import tkinter as tk
 import urllib.parse
 import urllib.request
 
@@ -187,6 +186,18 @@ def ws_target(base_url, endpoint):
     path_prefix = parsed.path.rstrip("/")
     path = f"{path_prefix}{endpoint}" if path_prefix else endpoint
     return host, port, path
+
+
+def packed_2bpp_to_rgb(data, width, height):
+    pixel_count = width * height
+    if len(data) != (pixel_count + 3) // 4:
+        raise ValueError("invalid packed 2bpp frame size")
+    rgb = bytearray(pixel_count * 3)
+    for pixel in range(pixel_count):
+        gray = ((data[pixel // 4] >> (6 - (pixel & 3) * 2)) & 3) * 85
+        offset = pixel * 3
+        rgb[offset:offset + 3] = bytes((gray, gray, gray))
+    return bytes(rgb)
 
 
 def websocket_handshake(host, port, path, timeout=5.0):
@@ -384,6 +395,10 @@ class RawFrameClient(threading.Thread):
                 data = payload[20:]
                 if width != SCREEN_WIDTH or height != SCREEN_HEIGHT or payload_len != len(data):
                     raise ValueError(f"bad raw frame {width}x{height} {payload_len}/{len(data)}")
+                if payload_len == (width * height + 3) // 4:
+                    data = packed_2bpp_to_rgb(data, width, height)
+                elif payload_len != width * height * 3:
+                    raise ValueError(f"unsupported raw frame payload {payload_len}")
                 with self.lock:
                     if self.latest is not None:
                         self.drop_count += 1
@@ -634,7 +649,11 @@ def run_check(base_url):
     if opcode != 2 or len(payload) < 20:
         raise RuntimeError("frame websocket did not return a binary raw frame")
     width, height, frame, generation, payload_len = struct.unpack("<HHQII", payload[:20])
-    if width != SCREEN_WIDTH or height != SCREEN_HEIGHT or payload_len != SCREEN_WIDTH * SCREEN_HEIGHT * 3:
+    expected_sizes = {
+        SCREEN_WIDTH * SCREEN_HEIGHT * 3,
+        (SCREEN_WIDTH * SCREEN_HEIGHT + 3) // 4,
+    }
+    if width != SCREEN_WIDTH or height != SCREEN_HEIGHT or payload_len not in expected_sizes:
         raise RuntimeError(f"bad frame {width}x{height} {payload_len}")
     client = InputClient(base_url)
     try:
@@ -664,10 +683,12 @@ def parse_args():
 
 
 def main():
+    global tk
     args = parse_args()
     if args.check:
         run_check(args.base_url)
         return 0
+    import tkinter as tk
     root = tk.Tk()
     StandalonePreview(root, args.base_url, args.scale)
     root.mainloop()

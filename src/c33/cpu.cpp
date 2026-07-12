@@ -178,6 +178,23 @@ void CpuState::clear() {
   cycles = 0;
 }
 
+Cpu::Cpu(Bus &bus) : bus_(bus) {}
+
+std::uint32_t Cpu::run_jit_block(std::uint32_t max_instructions, void *stop_context,
+                                 bool (*stop_before)(void *, std::uint32_t)) {
+  if (!jit_.enabled() || state_.faulted || state_.halted || state_.ext.pending ||
+      state_.delay.pending || state_.repeat.active) {
+    return 0;
+  }
+  if (accept_pending_external_interrupt()) {
+    return 1;
+  }
+  if (execute_softfloat_helper()) {
+    return 1;
+  }
+  return jit_.try_execute_block(bus_, state_, max_instructions, stop_context, stop_before);
+}
+
 void Cpu::reset() {
   state_.clear();
   state_.pc = align_pc(bus_.read32(Bus::kRomBase));

@@ -46,6 +46,9 @@ VS1003 已集成到主线 C33 总线，朗文词典的标准场景“输入 S �
 - `SCI_WRAMADDR` / `SCI_WRAM`。
 - SDI FIFO、DREQ 流控和累计接受/丢弃计数。
 - MP3、WAV、WMA、MIDI 的流头识别；8 kHz WAV 格式状态已覆盖。
+- MP3 的 `SCI_DECODE_TIME` 按完整 MPEG 帧的采样数累计，不再在文件结束后随外设墙钟继续增长。
+- 9288T 固件在 `0x0214471A` 初始化的 MP3 总时长哨兵会由已解析帧的实际毫秒数动态回填，避免把
+  `0x7FFFFFFF ms` 显示成 `35791:23`。
 - memory/sine/SCI/exit test command 的控制行为，测试命令不会被误当作可播放音频。
 
 ## 词典语音资源链路
@@ -137,8 +140,8 @@ $p.PlaySync()
 
 ## 后续可做
 
-- 增加更多编码率、ID3 标签和长文件名 MP3 的端到端样本。
-- 在有合法测试资源时覆盖 WMA/MIDI 的真实固件场景；当前仅保证寄存器/格式状态。
+- MP3 已覆盖 32/128/320 kbps、ID3v2 synchsafe 长度、采样率和声道元数据。
+- 网页端提供统一音量与播放进度；标准 MIDI 走 Web Audio 合成，WMA 交给 Windows/浏览器系统解码器。
 - 用真实主板逻辑分析结果进一步校准 DREQ drain 速率和 FIFO 容量。
 - 若固件上传 VS1003 plugin，只模拟其可观察副作用，不执行来源不明的 DSP 代码。
 

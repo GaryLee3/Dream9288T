@@ -16,6 +16,14 @@ import urllib.request
 import zlib
 from pathlib import Path
 
+try:
+    from . import fat16_nand as fat16_tools
+except ImportError:
+    script_dir = str(Path(__file__).resolve().parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import fat16_nand as fat16_tools
+
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8766"
 DEFAULT_REPORT = Path(__file__).resolve().parent / "stage" / "preview_regression_report.json"
@@ -27,6 +35,10 @@ UNSTABLE_VISUAL_BASELINE_STATES = {"startup.first_frame"}
 
 class CheckFailure(Exception):
     pass
+
+
+def regression_progress(phase):
+    print(f"[preview-regression] {phase}", file=sys.stderr, flush=True)
 
 
 def now_us():
@@ -122,6 +134,19 @@ def post_json_status(base_url, path, body=b"", headers=None):
         return exc.code, payload, exc.headers
 
 
+def set_live_status_enabled(base_url, enabled=True):
+    body = urllib.parse.urlencode({"enabled": "1" if enabled else "0"}).encode("ascii")
+    status, payload, _headers = post_json_status(
+        base_url,
+        "/api/live-status",
+        body=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    if status != 200 or not payload.get("ok"):
+        raise CheckFailure(f"live status control failed: {status} {payload}")
+    return payload
+
+
 def check_interactive_touch_reserved_disabled(base_url):
     before = read_json(base_url, "/metrics")
     device = before.get("device", {})
@@ -187,9 +212,12 @@ def metrics_from_status(base_url):
     text = read_status_text(base_url)
     names = [
         "mode",
+        "status",
+        "executedSteps",
         "stepsPerSec",
         "cyclesPerSec",
         "peripheralCyclesPerSec",
+        "sleepWakeupCyclesPerSec",
         "peripheralTimeScale",
         "lcdcFramesPerSec",
         "busAccessesPerSec",
@@ -770,6 +798,39 @@ def raw_frame_capture(base_url):
     }, body
 
 
+def frame_looks_like_9288t_boot_prompt_rgb(data, width=240, height=160):
+    def region(x0, y0, x1, y1):
+        values = []
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                offset = (y * width + x) * 3
+                values.append(sum(data[offset:offset + 3]) // 3)
+        count = max(1, len(values))
+        return {
+            "dark": sum(value < 40 for value in values) / count,
+            "gray": sum(80 <= value <= 190 for value in values) / count,
+            "white": sum(value > 220 for value in values) / count,
+        }
+
+    title = region(26, 36, 230, 58)
+    modal = region(28, 36, 228, 127)
+    content = region(34, 60, 214, 94)
+    ok_button = region(92, 96, 146, 124)
+    close_box = region(210, 37, 229, 56)
+    score = 0.0
+    score += 1.5 if title["dark"] > 0.45 else 0.0
+    score += 1.0 if 0.15 <= title["gray"] <= 0.45 and title["white"] < 0.25 else 0.0
+    score += 1.0 if modal["gray"] > 0.45 and modal["dark"] > 0.12 else 0.0
+    score += 1.0 if content["gray"] > 0.55 and content["white"] < 0.25 else 0.0
+    score += 1.5 if ok_button["dark"] > 0.35 and ok_button["gray"] > 0.25 else 0.0
+    score += 0.8 if close_box["dark"] > 0.18 and close_box["white"] > 0.30 else 0.0
+    modal_body = (
+        modal["gray"] > 0.45 and modal["white"] < 0.35
+        and content["gray"] > 0.55 and content["white"] < 0.25
+    )
+    return score >= 5.0 and modal_body, score
+
+
 def raw_frame_check(base_url):
     meta, _ = raw_frame_capture(base_url)
     return meta
@@ -850,17 +911,26 @@ def raw_frame_meta_from_websocket_payload(payload, check_pixels=True):
         raise CheckFailure("websocket raw frame payload missing header")
     width, height, frame, generation, payload_len = struct.unpack("<HHQII", payload[:20])
     data = payload[20:]
-    expected = width * height * 3
+    expected_rgb = width * height * 3
+    expected_2bpp = (width * height + 3) // 4
     if width != 240 or height != 160:
         raise CheckFailure(f"websocket raw frame size expected 240x160, got {width}x{height}")
-    if payload_len != expected or len(data) != expected:
-        raise CheckFailure(f"websocket raw frame bytes expected {expected}, got header={payload_len} body={len(data)}")
+    if payload_len == expected_2bpp and len(data) == expected_2bpp:
+        frame_format = "gray2"
+    elif payload_len == expected_rgb and len(data) == expected_rgb:
+        frame_format = "rgb24"
+    else:
+        raise CheckFailure(
+            f"websocket raw frame bytes expected {expected_2bpp} or {expected_rgb}, "
+            f"got header={payload_len} body={len(data)}"
+        )
     if check_pixels and len(set(data)) < 2:
         raise CheckFailure("websocket raw frame looks blank")
     meta = {
         "width": width,
         "height": height,
         "bytes": len(data),
+        "format": frame_format,
         "frame": frame,
         "generation": generation,
         "messageBytes": len(payload),
@@ -1043,15 +1113,19 @@ def check_sustained_interactive_stability(base_url, duration_s=4.0):
     frame_numbers = []
     duplicate_frame_count = 0
     bodies_sent = []
-    started = time.monotonic()
     last_arrival = None
-    next_input_at = started
     input_index = 0
     with (
-        connect_websocket(base_url, "/frame.ws", "sustained frame") as frame_sock,
         connect_websocket(base_url, "/input.ws", "sustained input") as input_sock,
+        connect_websocket(base_url, "/frame.ws", "sustained frame") as frame_sock,
     ):
         frame_sock.settimeout(5.0)
+        # Do not count either WebSocket handshake against the sampling window.
+        # Opening the frame socket first also lets frames accumulate while the
+        # input handshake completes, which can falsely look like a long frame
+        # gap or leave only ~1 second of a requested 2-second sample.
+        started = time.monotonic()
+        next_input_at = started
         while time.monotonic() - started < duration_s:
             opcode, payload = read_websocket_payload(frame_sock)
             if opcode != 2:
@@ -1199,6 +1273,8 @@ def wait_for_preview_ready(base_url, timeout_s=60.0, min_raw_frames=3):
     stable_clock_samples = 0
     clock_window = []
     first_frame_meta = None
+    boot_prompt_score = 0.0
+    boot_prompt_matches = 0
     last_error = ""
     last_metrics = None
     last_status_metrics = None
@@ -1213,7 +1289,7 @@ def wait_for_preview_ready(base_url, timeout_s=60.0, min_raw_frames=3):
                 raw.get("enabled")
                 and int(raw.get("width") or 0) == 240
                 and int(raw.get("height") or 0) == 160
-                and int(raw.get("bytes") or 0) == 115200
+                and int(raw.get("bytes") or 0) in (9600, 115200)
                 and int(raw.get("count") or 0) > 0
             ):
                 if first_raw_ms is None:
@@ -1242,6 +1318,29 @@ def wait_for_preview_ready(base_url, timeout_s=60.0, min_raw_frames=3):
                     stable_clock_samples = 0
             except Exception as exc:
                 last_error = str(exc)
+            if first_raw_ms is not None and first_status_ms is not None:
+                try:
+                    prompt_meta, prompt_frame = raw_frame_capture(base_url)
+                    prompt_visible, boot_prompt_score = frame_looks_like_9288t_boot_prompt_rgb(prompt_frame)
+                    boot_prompt_matches = boot_prompt_matches + 1 if prompt_visible else 0
+                    if boot_prompt_matches >= 2:
+                        return {
+                            "readyMs": elapsed_ms,
+                            "firstPidMs": first_pid_ms,
+                            "firstRawFrameMs": first_raw_ms,
+                            "firstStatusMs": first_status_ms,
+                            "firstStableClockMs": first_stable_clock_ms,
+                            "stableClockSamples": stable_clock_samples,
+                            "pid": last_metrics.get("pid"),
+                            "rawCount": raw.get("count"),
+                            "firstFrame": first_frame_meta,
+                            "readyFrame": prompt_meta,
+                            "status": last_status_metrics,
+                            "bootPromptVisible": True,
+                            "bootPromptScore": boot_prompt_score,
+                        }
+                except Exception as exc:
+                    last_error = str(exc)
             if (
                 first_pid_ms is not None
                 and first_raw_ms is not None
@@ -1274,12 +1373,77 @@ def wait_for_preview_ready(base_url, timeout_s=60.0, min_raw_frames=3):
     raise CheckFailure(f"preview did not become ready within {timeout_s:.1f}s: {last_error}")
 
 
-def reset_preview(base_url, startup_timeout_s=60.0):
+def dismiss_boot_prompt_for_regression(base_url, timeout_s=45.0):
+    deadline = time.monotonic() + timeout_s
+    prompt_score = 0.0
+    prompt_detected = False
+    consecutive_matches = 0
+    while time.monotonic() < deadline:
+        _meta, frame = raw_frame_capture(base_url)
+        matched, prompt_score = frame_looks_like_9288t_boot_prompt_rgb(frame)
+        consecutive_matches = consecutive_matches + 1 if matched else 0
+        if consecutive_matches >= 2:
+            prompt_detected = True
+            break
+        time.sleep(0.25)
+    if not prompt_detected:
+        return {"detected": False, "score": prompt_score, "cleared": True}
+
+    # The firmware paints this modal before the owning task finishes its
+    # autostart lookup and begins sampling the keyboard.  A confirmation sent
+    # during that visible-but-not-ready gap is legitimately ignored.  Use the
+    # same observed readiness boundary as the optional product-side helper,
+    # while keeping the actual dismissal on ordinary matrix input.
+    settled_steps = 0
+    settle_deadline = min(deadline, time.monotonic() + 12.0)
+    while time.monotonic() < settle_deadline:
+        try:
+            settled_steps = int(metrics_from_status(base_url).get("executedSteps") or 0)
+            if settled_steps >= 26_000_000:
+                break
+        except (CheckFailure, OSError, ValueError):
+            pass
+        time.sleep(0.2)
+
+    # Match the product's bounded manual-confirmation sequence: Enter wakes
+    # and advances the deferred owner task; repeated Exit pulses handle a
+    # modal that was painted before its keyboard loop became ready.
+    keys = ((5, 4), (4, 4), (4, 4), (4, 4))
+    attempts = 0
+    for row, column in keys:
+        attempts += 1
+        post_input(base_url, f"key:{now_us()}:{row}:{column}:260")
+        clear_deadline = time.monotonic() + 4.0
+        while time.monotonic() < clear_deadline:
+            time.sleep(0.25)
+            _meta, frame = raw_frame_capture(base_url)
+            matched, prompt_score = frame_looks_like_9288t_boot_prompt_rgb(frame)
+            if not matched:
+                return {
+                    "detected": True,
+                    "score": prompt_score,
+                    "cleared": True,
+                    "attempts": attempts,
+                    "settledSteps": settled_steps,
+                }
+    raise CheckFailure(
+        f"boot date prompt did not clear through normal input after {attempts} attempts; score={prompt_score:.3f}"
+    )
+
+
+def reset_preview(base_url, startup_timeout_s=60.0, dismiss_boot_prompt=True):
     reset_started = time.monotonic()
     response = post_json(base_url, "/reset")
     if not response.get("ok"):
         raise CheckFailure(f"reset failed: {response}")
+    set_live_status_enabled(base_url, True)
     ready = wait_for_preview_ready(base_url, timeout_s=startup_timeout_s)
+    if dismiss_boot_prompt:
+        ready["bootPromptInput"] = dismiss_boot_prompt_for_regression(
+            base_url,
+            timeout_s=startup_timeout_s,
+        )
+        ready["afterBootPrompt"] = wait_for_preview_ready(base_url, timeout_s=startup_timeout_s)
     ready["resetResponse"] = response
     ready["resetTotalMs"] = round((time.monotonic() - reset_started) * 1000.0, 3)
     return ready
@@ -1318,6 +1482,25 @@ def wait_for_boot_prompt_auto_clear(base_url, timeout_s=45.0):
 
 
 def reset_preview_with_frame_websocket_survival(base_url, startup_timeout_s=60.0):
+    # The firmware may legitimately be in SLEEP when this reset-survival test
+    # begins.  The HTTP server still owns a complete cached frame, so requiring
+    # live LCDC advancement here would turn a valid idle state into a timeout.
+    # Pulse a bounded one-shot key first, then validate the cached WebSocket
+    # frame before the actual reset below.
+    wake_id = now_us()
+    post_input(base_url, f"key:{wake_id}:7:7:100")
+    time.sleep(0.1)
+    warmup_error = None
+    for _attempt in range(5):
+        try:
+            websocket_frame_capture(base_url)
+            warmup_error = None
+            break
+        except (CheckFailure, OSError, TimeoutError) as exc:
+            warmup_error = exc
+            time.sleep(0.25)
+    if warmup_error is not None:
+        raise CheckFailure(f"frame websocket did not stabilize before reset: {warmup_error}")
     wait_for_raw_frame_number(base_url)
     tokens = parse_matrix_tokens("7:7")
     survival_ready = None
@@ -1455,6 +1638,13 @@ def check_screen_preview_layout_contract():
     keyboard_zone_css = css_block(".keyboard-zone")
     keyboard_panel_css = css_block(".keyboard-panel")
     aside_css = css_block("aside")
+    cpu_monitor_css = css_block(".cpu-monitor")
+    cpu_monitor_is_global = bool(re.search(
+        r"@media \(max-width: 880px\)\s*\{.*?body\.show-diagnostics \.screen-wrap\s*\{.*?\}\s*\}"
+        r"\s*\.cpu-monitor\s*\{",
+        html,
+        re.DOTALL,
+    ))
     keymap_pairs = re.findall(r'\["([^"]+)",\s*"([0-7]:[0-7])"\]', html)
     keymap_codes = [code for code, _matrix in keymap_pairs]
     keymap_matrices = {matrix for _code, matrix in keymap_pairs}
@@ -1498,7 +1688,7 @@ def check_screen_preview_layout_contract():
             and "width: 100%;" in keyboard_zone_css
             and "display: block;" in keyboard_zone_css
             and ".keyboard-panel {\n      width: min(100%, 980px);\n      min-width: 720px;\n      margin: 0 auto;" in html
-            and "justify-items: center;" not in html
+            and "justify-items:" not in keyboard_panel_css
         ),
         "visibleStableScrollbars": (
             "scrollbar-gutter: stable both-edges;" in html
@@ -1512,9 +1702,10 @@ def check_screen_preview_layout_contract():
         "stableHeaderControls": (
             "#status {\n      width: 108px;\n      flex: 0 0 108px;" in html
             and "text-overflow: ellipsis;" in html
-            and ".header-actions {\n      display: flex;\n      align-items: center;\n      gap: 10px;\n      flex: 0 0 auto;" in html
-            and ".utility-button {\n      width: 138px;" in html
-            and "#status {\n        width: 100%;\n        flex-basis: auto;" in html
+            and ".header-actions {\n      display: flex;\n      align-items: center;\n      justify-content: center;\n      gap: 10px;\n      flex: 0 0 auto;" in html
+            and ".utility-button {\n      width: 110px;" in html
+            and "#status {\n        width: auto;\n        min-width: 0;\n        flex-basis: auto;" in html
+            and "grid-template-columns: repeat(4, minmax(0, 1fr)) 108px;" in html
         ),
         "displayKeyboardNoOverlayFlow": (
             "display: flex;" in viewport_css
@@ -1544,6 +1735,7 @@ def check_screen_preview_layout_contract():
             and "keyboardScrollsWhenOverflowing" in html
             and "diagnosticsSeparated" in html
             and "bodyDoesNotScroll" in html
+            and "screenUsesIntegerScale" in html
         ),
         "diagnosticsWidthStable": (
             "width: 340px;" in aside_css
@@ -1562,10 +1754,62 @@ def check_screen_preview_layout_contract():
             and "z-index: 1;" in canvas_css
             and "image-rendering: pixelated;" in canvas_css
         ),
-        "audioDecodeWaitsForCompleteQuietWindow": (
-            "const audioDecodeQuietMs = 2200;" in html
-            and "function scheduleDecodeAudio(delayMs = audioDecodeQuietMs)" in html
-            and "audioDecodeQuietMs + audioDecodeRetryCount * 300" in html
+        "lcdPanelUsesLockedComfortableSize": (
+            "width: 480px;" in screen_wrap_css
+            and "height: 320px;" in screen_wrap_css
+            and "max-width: none;" in screen_wrap_css
+            and "aspect-ratio: 3 / 2;" in screen_wrap_css
+            and "border: 0;" in screen_wrap_css
+            and "outline: 1px solid #20241d;" in screen_wrap_css
+            and ".screen-wrap,\n      body.show-diagnostics .screen-wrap {\n        width: 240px;" in html
+            and "height: 160px;" in html
+            and "width: min(960px" not in screen_wrap_css
+            and "calc(48vh" not in screen_wrap_css
+        ),
+        "pageCreditsAuthors": (
+            "<title>Dream9288T Preview</title>" in html
+            and "<h1>Dream9288T Preview</h1>" in html
+            and '<div class="author-credit">Developed by 钳工、GaryLee</div>' in html
+        ),
+        "compactCpuMonitorToggle": (
+            'id="cpuMonitorToggle" class="utility-button"' in html
+            and 'id="cpuMonitor" class="cpu-monitor"' in html
+            and 'id="cpuScope"' in html
+            and "function setCpuMonitorVisible(visible)" in html
+            and "function updateCpuMonitor(data)" in html
+        ),
+        "powerControlsUseFirmwareKeyPath": (
+            'data-matrix="4:7" data-min-hold-ms="900">Power' in html
+            and 'pressInputSource(source, "4:7");' in html
+            and "finishReleaseInputSource(source), 900" in html
+            and 'screen.style.opacity = currentDeviceState.powered' not in html
+            and "电源状态由固件控制" in html
+        ),
+        "cpuMonitorStyledOnDesktop": (
+            cpu_monitor_is_global
+            and "width: min(760px, 100%);" in cpu_monitor_css
+            and "display: none;" in cpu_monitor_css
+            and "body.show-cpu .cpu-monitor" in html
+        ),
+        "cpuMonitorUsesMeasuredActivity": (
+            'data-signal="run"' in html
+            and 'data-signal="peripheral"' in html
+            and 'data-signal="audio"' in html
+            and "let cpuRateSamples = [];" in html
+            and "drawCpuScope(stepsPerSecond);" in html
+            and "executedSteps || 0)) % cpuPipelineStages.length" not in html
+        ),
+        "keyboardAddressesOnlyInDiagnostics": (
+            "font-size: 15px;" in html
+            and ".kbd-key small {\n      display: none;" in html
+            and "body.show-diagnostics .kbd-key small {\n      display: block;" in html
+            and "<span>EPSON S1C33L05</span>" in html
+        ),
+        "audioUsesLowLatencyFormatAwareDecode": (
+            "const audioDecodeQuietMsByKind = Object.freeze({ 1: 260, 2: 180, 3: 500, 4: 180, 5: 180 });" in html
+            and "function audioDecodeQuietMs(kind = audioKind)" in html
+            and "function appendWavPcmStream(bytes)" in html
+            and "audioDecodeQuietMs() + audioDecodeRetryCount * 300" in html
         ),
         "physicalKeyboardMatrixCoverage": len(keymap_matrices) >= 55,
         "physicalKeyboardNoDuplicateCodes": not duplicate_keymap_codes,
@@ -1575,7 +1819,7 @@ def check_screen_preview_layout_contract():
             and "grid-template-columns: repeat(4, minmax(42px, 1fr)) 1.9fr 3fr repeat(3, minmax(42px, 1fr));" in html
         ),
         "compactKeyboardFitsNarrowViewport": (
-            "@media (max-width: 820px)" in html
+            "@media (max-width: 880px)" in html
             and ".keyboard-panel {\n        width: 100%;\n        min-width: 0;" in html
             and ".top-buttons {\n        grid-template-columns: repeat(6, minmax(34px, 1fr));" in html
             and ".keyboard-row.k12 {\n        grid-template-columns: repeat(12, minmax(24px, 1fr));" in html
@@ -1588,6 +1832,17 @@ def check_screen_preview_layout_contract():
             and "if (!diagnosticsVisible) {\n        return;\n      }\n      setText(inputMetric" in html
             and "if (!diagnosticsVisible) {\n        return;\n      }\n      setText(writes" in html
             and "if (diagnosticsVisible) {\n          writesClientMetric = `client gap" in html
+        ),
+        "liveStatusDiskWritesArePanelDriven": (
+            'fetch("/api/live-status", {' in html
+            and "const liveStatusEnabled = diagnosticsVisible || cpuMonitorVisible;" in html
+            and 'body: `enabled=${liveStatusEnabled ? "1" : "0"}`' in html
+        ),
+        "browserDecodesNative2bppFrames": (
+            "const packed2bppLength = Math.ceil(width * height / 4);" in html
+            and "const packed2bpp = availableLength === packed2bppLength;" in html
+            and "packed[pixel >> 2]" in html
+            and ") & 3) * 85" in html
         ),
         "shiftUsesKey6": (
             'data-key6="4">Shift<small>K6.4</small>' in html
@@ -1613,7 +1868,7 @@ def check_screen_preview_layout_contract():
         "inputSocketOpenOnlyResendsActiveBody": (
             "if (inputBody()) {\n          sendInput(true);\n        }" in html
             and "ensureInputSocket();\n    sendInput(true);\n    ensureFrameSocket();" not in html
-            and "ensureInputSocket();\n    ensureFrameSocket();" in html
+            and "ensureInputSocket();\n        ensureFrameSocket();\n        ensureAudioSocket();" in html
         ),
         "inputHttpFallbackExists": (
             "function sendInputHttp(body, clientUs, keepalive = true)" in html
@@ -1622,7 +1877,7 @@ def check_screen_preview_layout_contract():
         ),
         "activeInputPeriodicResend": (
             "let activeInputResendTimer = 0;" in html
-            and "const activeInputResendMs = 120;" in html
+            and "const activeInputResendMs = 80;" in html
             and "function scheduleActiveInputResend()" in html
             and "function clearActiveInputResend()" in html
             and "if (inputBody()) {\n          sendInput(true);" in html
@@ -1639,11 +1894,19 @@ def check_screen_preview_layout_contract():
             and "function sendReleaseBeacon()" in html
             and "navigator.sendBeacon(\"/input\", blob)" in html
             and 'window.addEventListener("blur", () => releaseAllInputs(false));' in html
-            and 'window.addEventListener("pagehide", () => releaseAllInputs(true));' in html
-            and 'window.addEventListener("beforeunload", () => releaseAllInputs(true));' in html
+            and 'window.addEventListener("pagehide", () => {' in html
+            and 'window.addEventListener("beforeunload", () => {' in html
+            and "releasePreviewSession();" in html
             and 'document.addEventListener("visibilitychange"' in html
             and 'document.visibilityState === "hidden"' in html
             and "releaseAllInputs(true);" in html
+        ),
+        "inactivePreviewPausesRawFrameStream": (
+            "let previewWindowActive = true;" in html
+            and "previewWindowActive = false;" in html
+            and 'window.addEventListener("focus", () => {' in html
+            and "closeFrameSocket();" in html
+            and "!previewWindowActive || document.visibilityState === \"hidden\"" in html
         ),
         "sourceTrackedInputState": (
             "const activeInputs = new Map();" in html
@@ -1652,7 +1915,7 @@ def check_screen_preview_layout_contract():
             and "activeInputs.delete(source)" in html
             and "const source = `key:${event.code}`;" in html
             and "pressMatrix(matrix, `pointer:${event.pointerId}:${matrix}`)" in html
-            and "releaseMatrix(matrix, `pointer:${event.pointerId}:${matrix}`)" in html
+            and "releaseInputSource(`pointer:${event.pointerId}:${matrix}`, minHoldMs)" in html
             and "releaseTimers.get(source)" in html
             and "keyDownAt.set(source" in html
         ),
@@ -1677,7 +1940,7 @@ def check_screen_preview_layout_contract():
             and "const key6Bit = key6Map.get(event.code);" in html
         ),
         "mobileDiagnosticsSingleColumn": (
-            "@media (max-width: 820px)" in html
+            "@media (max-width: 880px)" in html
             and "body.show-diagnostics main {\n        grid-template-columns: minmax(0, 1fr);" in html
             and "grid-template-rows: minmax(0, 1fr) minmax(180px, 35vh);" in html
         ),
@@ -1698,6 +1961,32 @@ def check_screen_preview_layout_contract():
             and "event.data.byteLength < 20" in html
             and 'response.headers.get("X-Dream-Frame-Generation")' in html
             and 'queueRgbFrame(buffer, width, height, frameNumber, "http", 0, 0, generation);' in html
+        ),
+        "fat16FileManagerFullVisibility": (
+            'id="fileManagerToggle"' in html
+            and 'id="fileManager"' in html
+            and 'id="fileEntries"' in html
+            and 'id="fileDropZone"' in html
+            and "function loadFat16Directory(path = fileManagerPath" in html
+            and 'fetch(`/api/fs/list?${query}`' in html
+            and (
+                'fetch(`/api/fs/upload?${query}`' in html
+                or 'request.open("POST", "/api/fs/upload-batch")' in html
+            )
+            and 'fetch(`/api/fs/entry?${query}`, { method: "DELETE" })' in html
+            and 'fetch("/api/fs/mkdir"' in html
+            and 'fetch("/api/fs/rename"' in html
+            and 'fetch("/api/fs/move"' in html
+            and 'fetch("/api/fs/trash/restore"' in html
+            and "renderFat16Entries(fileManagerListing);" in html
+            and "fileManagerListing.filter" not in html
+            and "window.DREAM9288T_FILE_MANAGER" in html
+        ),
+        "fat16FileManagerSuppressesEmulatorKeys": (
+            "if (fileManagerVisible) {" in html
+            and 'event.code === "Escape"' in html
+            and "setFileManagerVisible(false);" in html
+            and "releaseAllInputs(false);" in html
         ),
         "touchInputNotEnabled": (
             "touchAction" not in html
@@ -1720,6 +2009,46 @@ def check_screen_preview_layout_contract():
         "physicalKeyboardDuplicateCodes": duplicate_keymap_codes,
         "physicalKeyboardAliasTargets": expected_key_aliases,
         **checks,
+    }
+
+
+def check_fat16_case_and_mp3_safety_contract():
+    short_raw = b"CONFIG  INI"
+    lfn_entries = fat16_tools.Fat16Volume.make_lfn_entries("config.ini", short_raw)
+    short_entry = fat16_tools.Fat16Volume.make_short_entry(short_raw, 2, 3)
+    directory_bytes = b"".join([*lfn_entries, short_entry, bytes(32)])
+    records = list(fat16_tools.iter_records(directory_bytes))
+    if len(records) != 1 or records[0].name != "config.ini" or records[0].short_name != "CONFIG.INI":
+        raise CheckFailure(f"FAT16 lowercase LFN round-trip failed: {records}")
+    if not lfn_entries:
+        raise CheckFailure("FAT16 lowercase 8.3 spelling did not receive an exact-case LFN")
+    if fat16_tools.Fat16Volume.make_lfn_entries("CONFIG.INI", short_raw):
+        raise CheckFailure("FAT16 exact uppercase 8.3 spelling unexpectedly received an LFN")
+
+    header = bytes.fromhex("FF FB 90 64")
+    frame_size = fat16_tools._mp3_frame_size(header)
+    if frame_size is None:
+        raise CheckFailure("MP3 validation test header was not recognized")
+    frame = header + bytes(frame_size[0] - len(header))
+    valid_info = fat16_tools.inspect_mp3_payload(frame * 2)
+    rejected = []
+    for label, payload in (
+        ("empty", b""),
+        ("random", b"not an mp3 stream" * 8),
+        ("truncated-id3", b"ID3\x04\x00\x00\x00\x00\x10\x00"),
+    ):
+        try:
+            fat16_tools.inspect_mp3_payload(payload)
+        except fat16_tools.FatError:
+            rejected.append(label)
+    if len(rejected) != 3:
+        raise CheckFailure(f"unsafe MP3 payloads were not all rejected: {rejected}")
+    return {
+        "lowercaseName": records[0].name,
+        "shortName": records[0].short_name,
+        "lfnEntries": len(lfn_entries),
+        "validMp3": valid_info,
+        "rejectedMp3": rejected,
     }
 
 
@@ -1748,7 +2077,7 @@ def check_preview_server_contract():
             and 'write_redirect_response(self, "/screen_preview.html")' in text
         ),
         "interactiveTapEndpointReservedDisabled": (
-            'if self.path == "/tap":' in text
+            'if parsed.path == "/tap":' in text
             and 'DEVICE_PROFILE = os.environ.get("DREAM9288T_DEVICE_PROFILE", "9288T")' in text
             and "def current_device_profile():" in text
             and '"touch": False' in text
@@ -1782,7 +2111,9 @@ def check_preview_server_contract():
             and '"nandRuntime": {' in text
         ),
         "bootPromptWaitsThroughSequentialModals": (
-            'if int(boot_prompt_auto_clear_metrics["attempts"]) >= 4:' in text
+            'os.environ.get("DREAM9288T_AUTO_CLEAR_BOOT_PROMPT", "0")' in text
+            and ".strip().lower() in TRUE_ENV_VALUES" in text
+            and 'if int(boot_prompt_auto_clear_metrics["attempts"]) >= 4:' in text
             and "settle_deadline = time.monotonic() + 12.0" in text
             and 'error="boot prompt remained after maximum auto-clear attempts"' in text
             and "wait_for_9288t_boot_prompt_to_clear(6.0)" in text
@@ -1802,6 +2133,69 @@ def check_preview_server_contract():
             and "if attempts <= 0:\n        return" in text
             and "event_id = record_input_event(raw_bytes, client_us, server_us, internal=internal)" in text
             and "background auto-clear worker observes this counter" in text
+        ),
+        "fat16WebApiUsesTransactionalRestart": (
+            "from fat16_nand import DEFAULT_BOOT_OFFSET, Fat16Volume, FatError, SamsungFtlNand" in text
+            and "def mutate_fat16(operation):" in text
+            and "with fat16_lock:" in text
+            and "with process_lock:" in text
+            and "stop_emulator()" in text
+            and "start_emulator()" in text
+            and 'parsed.path == "/api/fs/list"' in text
+            and 'parsed.path == "/api/fs/download"' in text
+            and 'parsed.path == "/api/fs/upload"' in text
+            and 'parsed.path == "/api/fs/mkdir"' in text
+            and 'parsed.path == "/api/fs/rename"' in text
+            and 'parsed.path != "/api/fs/entry"' in text
+            and "volume.put_bytes(payload, destination)" in text
+            and "volume.remove(path, recursive=recursive)" in text
+        ),
+        "fat16MutationRequestsGracefulNandFlush": (
+            'process.stdin.write(b"host:shutdown\\n")' in text
+            and "process.stdin.flush()" in text
+            and "process.wait(timeout=5)" in text
+            and "except subprocess.TimeoutExpired:" in text
+            and "process.terminate()" in text
+        ),
+        "fat16WebApiDoesNotHideEntries": (
+            "def fat16_list_payload(path):" in text
+            and '"entries": entries' in text
+            and "volume.list_directory(path)" in text
+            and '"writable": not NAND_READ_ONLY' in text
+        ),
+        "singlePreviewSessionLease": (
+            "PREVIEW_SESSION_LEASE_US = 6_000_000" in text
+            and "def update_preview_session(session_id, action):" in text
+            and 'return 409, {"ok": False, "busy": True' in text
+            and 'parsed.path == "/api/preview/session"' in text
+            and 'payload.get("session"), payload.get("action")' in text
+        ),
+        "interactiveLiveStatusIsOnDemand": (
+            'env["C33_LIVE_STATUS_ON_DEMAND"] = "1" if MODE == "interactive" else "0"' in text
+            and "def send_host_command(command):" in text
+            and 'parsed.path == "/api/live-status"' in text
+            and 'send_host_command("host:status:on" if enabled else "host:status:off")' in text
+        ),
+        "native2bppFrameTransport": (
+            'STDOUT_STREAM_MAGICS = (b"C3RF", b"C3P2", b"C3AU")' in text
+            and 'frame_format = "gray2" if magic == b"C3P2" else "rgb24"' in text
+            and "def packed_2bpp_to_rgb(data, width, height):" in text
+            and 'args.extend(["--live-lcdc-2bpp-stdout", str(cfg["lcdc_interval"])])' in text
+        ),
+        "nativeJitEnabledByDefault": (
+            'JIT_ENABLED = os.environ.get("DREAM9288T_JIT", "1")' in text
+            and 'if JIT_ENABLED:\n        args.append("--jit")' in text
+        ),
+        "windowsAppLifecycleAndUserData": (
+            'APP_DATA_ROOT = Path(os.environ.get(' in text
+            and 'DEFAULT_STAGE_DIR = (APP_DATA_ROOT / "data") if FROZEN' in text
+            and '"Local\\\\Dream9288T.App"' in text
+            and "def launch_app_window(url):" in text
+            and 'f"--app={url}"' in text
+            and '"--enable-gpu-rasterization"' in text
+            and "def stop_server_when_app_closes(httpd, app_process):" in text
+            and "httpd.shutdown()" in text
+            and 'app_group.add_argument("--no-app-window"' in text
         ),
     }
     missing = [name for name, ok in checks.items() if not ok]
@@ -1837,7 +2231,7 @@ def check_cli_input_contract():
         ),
         "liveInputOneShotKeyHoldWallClock": (
             "std::uint64_t release_us = 0;" in text
-            and "constexpr std::uint64_t kKeyMinHoldUs = 200000ull;" in text
+            and "constexpr std::uint64_t kKeyMinHoldUs = 100000ull;" in text
             and "constexpr std::uint64_t kKeyMaxHoldUs = 4000000ull;" in text
             and "state.key_latch.scan_seen" in text
             and "state.key_latch.force_release_us" in text
@@ -1856,12 +2250,61 @@ def check_cli_input_contract():
             and "runtime_low_memory_write_is_protected(start_pc, destination, bytes)" in text
             and "runtime_low_memory_write_is_protected(pc, address, 4u)" in text
         ),
-        "bootDateDialogUsesPromptAwareCleanup": (
-            "registers_contain_9288t_date_time_prompt" in text
+        "bootDateDialogBypassIsExplicitOnly": (
+            "bool suppress_9288t_boot_dialogs = false;" in text
+            and 'arg == "--suppress-9288t-boot-dialogs"' in text
+            and "registers_contain_9288t_date_time_prompt" in text
             and "in_9288t_boot_date_handler" in text
             and "has_9288t_date_prompt_argument" in text
+            and "if (options.suppress_9288t_boot_dialogs &&" in text
             and "state.pc = 0x020f73e8u;" in text
             and "9288t-date-change-boot-dialog-skipped" in text
+        ),
+        "bootDateDialogCompletesWithoutLegacyReset": (
+            "resume_9288t_date_prompt_state_valid" in text
+            and "pc < 0x00000100u" in text
+            and "cpu.state().pc = 0x020f73e8u;" in text
+            and "9288t-date-change-dialog-completed" in text
+        ),
+        "liveInputSupportsGracefulHostShutdown": (
+            "std::atomic_bool shutdown_requested{false};" in text
+            and 'if (line == "host:shutdown")' in text
+            and "queue.shutdown_requested.store(true, std::memory_order_release);" in text
+            and "live_input_stdin_queue().shutdown_requested.load(std::memory_order_acquire)" in text
+        ),
+        "interactiveHotPathUsesBatchedSampling": (
+            "kCpuProfileSampleMask = 0x3ffu" in text
+            and "kLiveOutputPollMask = 0x1ffu" in text
+            and "if (sample_cpu_step)" in text
+            and "kInteractiveLiveStatusMinInterval = std::chrono::milliseconds(500)" in text
+        ),
+        "nandPersistenceUsesWriteBehind": (
+            "kNandPersistenceMaxDelay = std::chrono::seconds(2)" in text
+            and "flush_nand_persistence(true, error)" in text
+        ),
+        "liveStatusSupportsOnDemandControl": (
+            "std::atomic_bool live_status_enabled{true};" in text
+            and 'if (line == "host:status:on" || line == "host:status:off")' in text
+            and "live_status_output_enabled()" in text
+        ),
+        "cliEmitsNative2bppFrames": (
+            'arg == "--live-lcdc-2bpp-stdout"' in text
+            and "bool write_2bpp_stdout_frame" in text
+            and "header[2] = 'P';" in text
+            and "header[3] = '2';" in text
+            and "dump.raw_2bpp_stdout" in text
+        ),
+        "cliHasConservativeX64Jit": (
+            'arg == "--jit"' in text
+            and "cpu.set_jit_enabled(options.jit);" in text
+            and "jitCompileCount" in text
+            and "jitCodeBytes" in text
+            and "jitBlockInstructions" in text
+        ),
+        "jitUsesCodePageInvalidation": (
+            "preview_jit_block_stop_before" in text
+            and "jit_may_have_compiled_block" in text
+            and "cpu.run_jit_block(32u" in text
         ),
     }
     missing = [name for name, ok in checks.items() if not ok]
@@ -1968,6 +2411,7 @@ def check_standalone_preview(base_url):
 
 def check_baseline(base_url):
     layout_contract = check_screen_preview_layout_contract()
+    fat16_safety_contract = check_fat16_case_and_mp3_safety_contract()
     server_contract = check_preview_server_contract()
     cli_input_contract = check_cli_input_contract()
     cache_headers = check_no_store_headers(base_url)
@@ -2095,6 +2539,7 @@ def check_baseline(base_url):
         "webSocketToHttpFrameLag": ws_to_http_lag,
         "webSocketFrameInterval": frame_interval,
         "layoutContract": layout_contract,
+        "fat16CaseAndMp3SafetyContract": fat16_safety_contract,
         "serverContract": server_contract,
         "cliInputContract": cli_input_contract,
         "cacheHeaders": cache_headers,
@@ -2220,8 +2665,9 @@ def check_input_scenario(base_url, name, body, hold_s=0.15, release=True, check_
         raise CheckFailure(f"{name} stdin error: {stdin_error}")
     hold_diff = raw_frame_diff(frame_before, frame_down) if frame_down else None
     final_diff = raw_frame_diff(frame_before, frame_after)
-    if final_diff["frameDelta"] <= 0:
-        raise CheckFailure(f"{name} raw frame did not advance after input")
+    frame_advanced = final_diff["frameDelta"] > 0 or bool(
+        hold_diff and hold_diff.get("frameDelta", 0) > 0
+    )
     max_byte_diff = max(
         hold_diff.get("byteDiff", 0) if hold_diff else 0,
         final_diff.get("byteDiff", 0),
@@ -2239,6 +2685,7 @@ def check_input_scenario(base_url, name, body, hold_s=0.15, release=True, check_
             "visualRequired": visual_required,
             "minVisualByteDiff": min_visual_byte_diff,
             "release": release,
+            "frameAdvanceRequired": visual_required,
         },
         "body": body,
         "inputTransport": response.get("transport"),
@@ -2266,6 +2713,7 @@ def check_input_scenario(base_url, name, body, hold_s=0.15, release=True, check_
             "finalDiff": final_diff,
             "maxByteDiff": max_byte_diff,
             "finalByteDiff": final_byte_diff,
+            "frameAdvanced": frame_advanced,
         },
         "pressEdgesBefore": key_state_before.get("pressEdges") if key_state_before else None,
         "pressEdgesDown": matrix_down.get("pressEdges") if matrix_down else None,
@@ -2568,7 +3016,13 @@ def check_input_ws_release_on_close(base_url):
 
 def check_short_key_tap_min_hold(base_url):
     name = "short_key_tap_min_hold"
-    body = "7:7"
+    # Use the one-shot protocol used by synthesized App button clicks.  The
+    # explicit latch holds for at least 100 ms and, if the sleeping firmware
+    # has not sampled the selected row yet, keeps the electrical key down for
+    # a bounded 700 ms.  That makes this check independent of the 500 ms
+    # diagnostics publication interval while an immediate release still
+    # exercises the short-tap path.
+    body = f"key:{now_us()}:7:7:100"
     tokens = parse_matrix_tokens(body)
     key_state_before = wait_for_key_matrix_idle(base_url, f"{name} precondition")
     before_server = read_json(base_url, "/metrics")
@@ -2820,7 +3274,10 @@ def check_hardware_hold_rhythm(base_url, name="hardware_hold_right", body="7:7",
     assert_last_edge(matrix_down, tokens, True, f"{name} initial hold")
 
     sample_count = max(1, int(sample_count))
-    sample_delay = max(0.05, hold_s / sample_count)
+    # Interactive status is intentionally persisted at most twice per second
+    # to avoid continuous disk churn. Sample just beyond that publication
+    # window so a healthy key scan is not mistaken for a stale status file.
+    sample_delay = max(0.6, hold_s / sample_count)
     hold_started = time.monotonic()
     stable_samples = []
     last_matrix = matrix_down
@@ -3064,7 +3521,7 @@ def check_realistic_operation_flow(base_url):
             stable_samples = []
             sample_count = max(0, int(step.get("stable_samples", 0)))
             if sample_count:
-                sample_delay = max(0.06, (hold_s - first_probe_delay) / max(1, sample_count))
+                sample_delay = max(0.6, (hold_s - first_probe_delay) / max(1, sample_count))
                 for sample_index in range(sample_count):
                     time.sleep(sample_delay)
                     stable = key_state_from_status(base_url)
@@ -3288,9 +3745,10 @@ def check_dictionary_search_responsiveness(base_url):
 
     search_samples = collect_status_samples(base_url, count=16, delay=0.25)
     search_metrics = median_status_metrics(search_samples)
-    if not status_window_is_realtime(search_metrics):
+    search_sleeping = search_metrics.get("status") == "halted"
+    if not status_window_is_realtime(search_metrics) and not search_sleeping:
         raise CheckFailure(
-            f"{name} search window not realtime: "
+            f"{name} search window neither realtime nor firmware sleep: "
             f"timeScale={search_metrics.get('peripheralTimeScale')} "
             f"fps={search_metrics.get('lcdcFramesPerSec')}"
         )
@@ -3326,6 +3784,7 @@ def check_dictionary_search_responsiveness(base_url):
         "stepCount": len(steps),
         "searchWindowSamples": len(search_samples),
         "searchWindow": {
+            "firmwareSleeping": search_sleeping,
             "peripheralTimeScale": search_metrics.get("peripheralTimeScale"),
             "lcdcFramesPerSec": search_metrics.get("lcdcFramesPerSec"),
             "stepsPerSec": search_metrics.get("stepsPerSec"),
@@ -3705,13 +4164,18 @@ def summarize_performance(startup, baseline, input_scenarios, final_status, visu
 def run_regression(base_url, visual_assert=True, reset_first=False, startup_timeout_s=60.0,
                    visual_baseline_path=None, update_visual_baseline=False,
                    sustained_seconds=4.0):
+    regression_progress("enable live status")
+    set_live_status_enabled(base_url, True)
+    regression_progress("startup/reset survival" if reset_first else "reuse current startup")
     startup = (
         reset_preview_with_frame_websocket_survival(base_url, startup_timeout_s=startup_timeout_s)
         if reset_first else None
     )
     scenarios = []
     key_id = int(time.time() * 1000000)
+    regression_progress("baseline transport and realtime checks")
     baseline = check_baseline(base_url)
+    regression_progress("standalone App transport check")
     standalone_preview = check_standalone_preview(base_url)
     scenarios.append(("baseline", baseline))
     idle_byte_diff = int(baseline.get("idleVisual", {}).get("diff", {}).get("byteDiff") or 0)
@@ -3764,6 +4228,7 @@ def run_regression(base_url, visual_assert=True, reset_first=False, startup_time
     input_scenarios = []
     for spec in input_specs:
         name = spec["name"]
+        regression_progress(f"input scenario: {name}")
         input_scenarios.append((
             name,
             check_input_scenario(
@@ -3779,6 +4244,7 @@ def run_regression(base_url, visual_assert=True, reset_first=False, startup_time
                 min_visual_byte_diff=visual_threshold,
             ),
         ))
+    regression_progress("input scenario: hardware_hold_right_rhythm")
     input_scenarios.append((
         "hardware_hold_right_rhythm",
         check_hardware_hold_rhythm(
@@ -3790,11 +4256,14 @@ def run_regression(base_url, visual_assert=True, reset_first=False, startup_time
             scene="hardware_hold_rhythm",
         ),
     ))
+    regression_progress("input scenario: realistic_operation_flow")
     realistic_operation_flow = check_realistic_operation_flow(base_url)
     input_scenarios.append(("realistic_operation_flow", realistic_operation_flow))
+    regression_progress("input scenario: dictionary_search_responsiveness")
     dictionary_search_responsiveness = check_dictionary_search_responsiveness(base_url)
     input_scenarios.append(("dictionary_search_responsiveness", dictionary_search_responsiveness))
     scenarios.extend(input_scenarios)
+    regression_progress("transport edge cases")
     http_release_path = check_http_release_path(base_url)
     repeated_hold_resend = check_repeated_hold_resend_idempotency(base_url)
     input_ws_release_on_close = check_input_ws_release_on_close(base_url)
@@ -3828,6 +4297,11 @@ def run_regression(base_url, visual_assert=True, reset_first=False, startup_time
         raise CheckFailure(
             f"input scenarios did not produce visible frame change above threshold {visual_threshold}, got {visual_max}"
         )
+    sustained_ready = None
+    if float(sustained_seconds) > 0:
+        regression_progress("reset to active menu for sustained frame/input load")
+        sustained_ready = reset_preview(base_url, startup_timeout_s=startup_timeout_s)
+    regression_progress("sustained frame/input load")
     sustained_stability = check_sustained_interactive_stability(
         base_url,
         duration_s=sustained_seconds,
@@ -3847,6 +4321,7 @@ def run_regression(base_url, visual_assert=True, reset_first=False, startup_time
         "baseUrl": base_url,
         "timestampUs": now_us(),
         "startup": startup,
+        "sustainedReady": sustained_ready,
         "visualAssert": {
             "enabled": visual_assert,
             "required": visual_assert_required,

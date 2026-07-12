@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <utility>
 
@@ -28,11 +29,17 @@ constexpr std::uint32_t kClockTimerInterruptControl = 0x00040152u;
 constexpr std::uint32_t kClockTimerDivider = 0x00040153u;
 constexpr std::uint32_t kClockTimerSecond = 0x00040154u;
 constexpr std::uint32_t kClockTimerMinute = 0x00040155u;
+constexpr std::uint32_t k9288tMp3DurationInitPc = 0x0214471au;
 constexpr std::uint32_t kClockTimerHour = 0x00040156u;
 constexpr std::uint32_t kClockTimerDayLow = 0x00040157u;
 constexpr std::uint32_t kClockTimerDayHigh = 0x00040158u;
-constexpr std::uint32_t kClockTimerRegisterEnd = kClockTimerDivider + 5u;
-constexpr std::uint64_t kClockTimerSecondCycles = 48000000u;
+constexpr std::uint32_t kClockTimerCompareMinute = 0x00040159u;
+constexpr std::uint32_t kClockTimerCompareHour = 0x0004015au;
+constexpr std::uint32_t kClockTimerCompareDay = 0x0004015bu;
+constexpr std::uint32_t kClockTimerRegisterEnd = kClockTimerCompareDay;
+constexpr std::uint64_t kClockTimerInputCycles = 48000000u / 256u;
+constexpr std::uint32_t kClockTimerFactorFlag = 0x00040287u;
+constexpr std::uint8_t kClockTimerFactorMask = 0x02u;
 // MMIO writes into the SPI transmit register are instantaneous in the CPU
 // model, but a byte still takes time to cross the serial wire on hardware.
 // Charge that transfer interval to the decoder so a firmware SDI burst cannot
@@ -337,6 +344,10 @@ bool serial_register(std::uint32_t address, std::uint32_t &offset, std::uint8_t 
 } // namespace
 
 Bus::Bus(std::size_t ram_size) : ram_(ram_size, 0), vram_(kInternalVramSize, 0) {
+  ram_code_page_generation_.assign((ram_.size() + 4095u) / 4096u, 0);
+  vram_code_page_generation_.assign((vram_.size() + 4095u) / 4096u, 0);
+  ram_code_page_watched_.assign(ram_code_page_generation_.size(), 0);
+  vram_code_page_watched_.assign(vram_code_page_generation_.size(), 0);
   stable_preview_clock_timer_ = stable_preview_clock_timer_enabled();
   bus_arbiter_regs_[kBusArbiterWaitControl - kBusArbiterRegsBase] = 0x0f;
   sdram_regs_[kSdramSelfRefreshLow] = 0x7f;
@@ -484,6 +495,10 @@ void Bus::mark_nand_dirty(std::uint64_t offset, std::uint64_t size) {
 void Bus::set_sdram_size(std::size_t size) {
   sdram_.assign(size, 0);
   external_low_.assign(size == 0 ? 0 : kExternalLowSize, 0);
+  sdram_code_page_generation_.assign((sdram_.size() + 4095u) / 4096u, 0);
+  external_low_code_page_generation_.assign((external_low_.size() + 4095u) / 4096u, 0);
+  sdram_code_page_watched_.assign(sdram_code_page_generation_.size(), 0);
+  external_low_code_page_watched_.assign(external_low_code_page_generation_.size(), 0);
 }
 
 void Bus::set_unknown_access_limit(std::size_t limit) {
@@ -632,6 +647,14 @@ void Bus::advance_peripherals(std::uint64_t cycles) {
   }
   peripheral_advanced_cycles_ += cycles;
   vs1003_.advance(cycles);
+  if (mp3_duration_field_address_ != 0 &&
+      vs1003_.sdi_bytes_accepted_total() > mp3_duration_sdi_baseline_) {
+    const auto duration_ms = std::min<std::uint32_t>(vs1003_.mp3_decoded_time_ms(), 0x7ffffffeu);
+    if (duration_ms != mp3_duration_field_last_ms_) {
+      mp3_duration_field_last_ms_ = duration_ms;
+      write32(mp3_duration_field_address_, duration_ms);
+    }
+  }
   for (std::size_t timer = 0; timer < kTimer16Count; ++timer) {
     advance_timer16(timer, cycles);
   }
@@ -752,6 +775,69 @@ std::vector<InterruptRequest> Bus::interrupt_requests() {
     requests.push_back({static_cast<std::uint8_t>(source.vector - 16u), level});
   }
   return requests;
+}
+
+std::uint64_t Bus::executable_page_generation(std::uint32_t address) const {
+  std::size_t offset = 0;
+  const auto region = region_for(address, 1u, offset);
+  const std::vector<std::uint64_t> *generations = nullptr;
+  switch (region) {
+  case Region::Ram: generations = &ram_code_page_generation_; break;
+  case Region::Vram: generations = &vram_code_page_generation_; break;
+  case Region::Sdram: generations = &sdram_code_page_generation_; break;
+  case Region::ExternalLow: generations = &external_low_code_page_generation_; break;
+  case Region::Rom: return 0;
+  case Region::Unknown: return std::numeric_limits<std::uint64_t>::max();
+  }
+  const auto page = offset / 4096u;
+  return page < generations->size() ? (*generations)[page]
+                                    : std::numeric_limits<std::uint64_t>::max();
+}
+
+void Bus::watch_executable_page(std::uint32_t address) {
+  std::size_t offset = 0;
+  const auto region = region_for(address, 1u, offset);
+  std::vector<std::uint8_t> *watched = nullptr;
+  switch (region) {
+  case Region::Ram: watched = &ram_code_page_watched_; break;
+  case Region::Vram: watched = &vram_code_page_watched_; break;
+  case Region::Sdram: watched = &sdram_code_page_watched_; break;
+  case Region::ExternalLow: watched = &external_low_code_page_watched_; break;
+  case Region::Rom:
+  case Region::Unknown:
+    return;
+  }
+  const auto page = offset / 4096u;
+  if (page < watched->size()) {
+    (*watched)[page] = 1u;
+  }
+}
+
+void Bus::note_executable_write(Region region, std::size_t offset, std::size_t width) {
+  std::vector<std::uint64_t> *generations = nullptr;
+  const std::vector<std::uint8_t> *watched = nullptr;
+  switch (region) {
+  case Region::Ram: generations = &ram_code_page_generation_; watched = &ram_code_page_watched_; break;
+  case Region::Vram: generations = &vram_code_page_generation_; watched = &vram_code_page_watched_; break;
+  case Region::Sdram: generations = &sdram_code_page_generation_; watched = &sdram_code_page_watched_; break;
+  case Region::ExternalLow:
+    generations = &external_low_code_page_generation_;
+    watched = &external_low_code_page_watched_;
+    break;
+  case Region::Rom:
+  case Region::Unknown:
+    return;
+  }
+  if (width == 0u || generations->empty()) {
+    return;
+  }
+  const auto first = offset / 4096u;
+  const auto last = (offset + width - 1u) / 4096u;
+  for (auto page = first; page <= last && page < generations->size(); ++page) {
+    if (page < watched->size() && (*watched)[page] != 0u) {
+      ++(*generations)[page];
+    }
+  }
 }
 
 std::uint16_t Bus::fetch16(std::uint32_t address) {
@@ -899,6 +985,7 @@ void Bus::write8(std::uint32_t address, std::uint8_t value) {
     ++bus_write8_count_;
     note_bus_access_region(region, address);
   }
+  note_executable_write(region, offset, 1u);
   switch (region) {
   case Region::Ram:
     ram_[offset] = value;
@@ -935,6 +1022,7 @@ void Bus::write16(std::uint32_t address, std::uint16_t value) {
     ++bus_write16_count_;
     note_bus_access_region(region, address);
   }
+  note_executable_write(region, offset, 2u);
   switch (region) {
   case Region::Ram:
     ram_[offset] = static_cast<std::uint8_t>(value & 0xff);
@@ -978,12 +1066,22 @@ void Bus::write16(std::uint32_t address, std::uint16_t value) {
 }
 
 void Bus::write32(std::uint32_t address, std::uint32_t value) {
+  // The 9288T player initializes its total-duration field to INT32_MAX and
+  // expects the decoder integration to replace it with milliseconds.  Keep
+  // the field at a harmless zero until complete MP3 frames provide a duration.
+  if (value == 0x7fffffffu && current_pc_ == k9288tMp3DurationInitPc) {
+    mp3_duration_field_address_ = address;
+    mp3_duration_field_last_ms_ = 0;
+    mp3_duration_sdi_baseline_ = vs1003_.sdi_bytes_accepted_total();
+    value = 0;
+  }
   std::size_t offset = 0;
   const auto region = region_for(address, 4, offset);
   if (bus_access_observation_enabled_) {
     ++bus_write32_count_;
     note_bus_access_region(region, address);
   }
+  note_executable_write(region, offset, 4u);
   switch (region) {
   case Region::Ram:
     ram_[offset] = static_cast<std::uint8_t>(value & 0xff);
@@ -1672,6 +1770,22 @@ void Bus::write_io8(std::uint32_t address, std::uint8_t value) {
       auto &reg = peripheral_regs_[address - kPeripheralRegsBase];
       const auto pending = static_cast<std::uint8_t>(reg & ~value & 0x03u);
       reg = static_cast<std::uint8_t>((value & 0xfcu) | pending);
+      return;
+    }
+    if (address == kClockTimerDivider || address == kClockTimerSecond) {
+      return;
+    }
+    if (address == kClockTimerMinute) {
+      peripheral_regs_[address - kPeripheralRegsBase] = static_cast<std::uint8_t>(value & 0x3fu);
+      return;
+    }
+    if (address == kClockTimerHour || address == kClockTimerCompareHour ||
+        address == kClockTimerCompareDay) {
+      peripheral_regs_[address - kPeripheralRegsBase] = static_cast<std::uint8_t>(value & 0x1fu);
+      return;
+    }
+    if (address == kClockTimerCompareMinute) {
+      peripheral_regs_[address - kPeripheralRegsBase] = static_cast<std::uint8_t>(value & 0x3fu);
       return;
     }
     if (address == kInterruptFlagResetMode) {
@@ -2667,39 +2781,115 @@ void Bus::advance_clock_timer(std::uint64_t cycles) {
   if ((peripheral_regs_[kClockTimerRunStop - kPeripheralRegsBase] & 0x01u) == 0) {
     return;
   }
-  if (stable_preview_clock_timer_) {
-    clock_timer_cycle_accum_ = 0;
-    return;
-  }
   clock_timer_cycle_accum_ += cycles;
-  auto ticks = clock_timer_cycle_accum_ / kClockTimerSecondCycles;
-  clock_timer_cycle_accum_ %= kClockTimerSecondCycles;
+  auto ticks = clock_timer_cycle_accum_ / kClockTimerInputCycles;
+  clock_timer_cycle_accum_ %= kClockTimerInputCycles;
   if (ticks == 0) {
     return;
   }
-  auto &divider = peripheral_regs_[kClockTimerDivider - kPeripheralRegsBase];
-  divider = static_cast<std::uint8_t>(divider + ticks);
+  // The OSC1 clock is divided to 256 Hz before it reaches TCD[7:0].  TCD0
+  // therefore exposes 128 Hz and TCD7 exposes 1 Hz.  Counter and interrupt
+  // events occur on the falling edge of the selected divider output.
+  while (ticks-- != 0) {
+    auto &divider = peripheral_regs_[kClockTimerDivider - kPeripheralRegsBase];
+    const auto old_divider = divider;
+    divider = static_cast<std::uint8_t>(divider + 1u);
 
-  auto second = peripheral_regs_[kClockTimerSecond - kPeripheralRegsBase];
-  auto minute = peripheral_regs_[kClockTimerMinute - kPeripheralRegsBase];
-  auto hour = peripheral_regs_[kClockTimerHour - kPeripheralRegsBase];
-  auto days = clock_timer_day_count(peripheral_regs_);
+    const auto fell = [&](std::uint8_t mask) {
+      return (old_divider & mask) != 0 && (divider & mask) == 0;
+    };
 
-  auto total = static_cast<std::uint64_t>(second) + ticks;
-  second = static_cast<std::uint8_t>(total % 60u);
-  total = static_cast<std::uint64_t>(minute) + (total / 60u);
-  minute = static_cast<std::uint8_t>(total % 60u);
-  total = static_cast<std::uint64_t>(hour) + (total / 60u);
-  hour = static_cast<std::uint8_t>(total % 24u);
-  days = static_cast<std::uint16_t>(days + static_cast<std::uint16_t>(total / 24u));
+    bool minute_changed = false;
+    bool hour_changed = false;
+    bool day_changed = false;
+    if (fell(0x80u)) {
+      auto &second = peripheral_regs_[kClockTimerSecond - kPeripheralRegsBase];
+      second = static_cast<std::uint8_t>(second + 1u);
+      if (second >= 60u) {
+        second = 0;
+        auto &minute = peripheral_regs_[kClockTimerMinute - kPeripheralRegsBase];
+        minute = static_cast<std::uint8_t>(minute + 1u);
+        minute_changed = true;
+        if (minute >= 60u) {
+          minute = 0;
+          auto &hour = peripheral_regs_[kClockTimerHour - kPeripheralRegsBase];
+          hour = static_cast<std::uint8_t>(hour + 1u);
+          hour_changed = true;
+          if (hour >= 24u) {
+            hour = 0;
+            set_clock_timer_day_count(peripheral_regs_,
+                                      static_cast<std::uint16_t>(clock_timer_day_count(peripheral_regs_) + 1u));
+            day_changed = true;
+          }
+        }
+      }
+    }
 
-  peripheral_regs_[kClockTimerSecond - kPeripheralRegsBase] = second;
-  peripheral_regs_[kClockTimerMinute - kPeripheralRegsBase] = minute;
-  peripheral_regs_[kClockTimerHour - kPeripheralRegsBase] = hour;
-  set_clock_timer_day_count(peripheral_regs_, days);
-  // Keep RTC interrupt delivery disabled for now. The 9288T firmware polls these
-  // registers during boot, and a partial interrupt model can re-enter the date
-  // prompt path instead of improving responsiveness.
+    auto &control = peripheral_regs_[kClockTimerInterruptControl - kPeripheralRegsBase];
+    const auto interrupt_select = static_cast<std::uint8_t>((control >> 5u) & 0x07u);
+    bool interrupt_factor = false;
+    switch (interrupt_select) {
+    case 0u:
+      interrupt_factor = fell(0x04u); // 32 Hz
+      break;
+    case 1u:
+      interrupt_factor = fell(0x10u); // 8 Hz
+      break;
+    case 2u:
+      interrupt_factor = fell(0x40u); // 2 Hz
+      break;
+    case 3u:
+      interrupt_factor = fell(0x80u); // 1 Hz
+      break;
+    case 4u:
+      interrupt_factor = minute_changed;
+      break;
+    case 5u:
+      interrupt_factor = hour_changed;
+      break;
+    case 6u:
+      interrupt_factor = day_changed;
+      break;
+    default:
+      break; // 111 selects no periodic interrupt factor.
+    }
+
+    const auto alarm_select = static_cast<std::uint8_t>((control >> 2u) & 0x07u);
+    bool alarm_boundary = false;
+    if ((alarm_select & 0x01u) != 0) {
+      alarm_boundary = minute_changed;
+    } else if ((alarm_select & 0x02u) != 0) {
+      alarm_boundary = hour_changed;
+    } else if ((alarm_select & 0x04u) != 0) {
+      alarm_boundary = day_changed;
+    }
+    bool alarm_factor = alarm_boundary;
+    if ((alarm_select & 0x01u) != 0) {
+      alarm_factor = alarm_factor &&
+                     peripheral_regs_[kClockTimerMinute - kPeripheralRegsBase] ==
+                         peripheral_regs_[kClockTimerCompareMinute - kPeripheralRegsBase];
+    }
+    if ((alarm_select & 0x02u) != 0) {
+      alarm_factor = alarm_factor &&
+                     peripheral_regs_[kClockTimerHour - kPeripheralRegsBase] ==
+                         peripheral_regs_[kClockTimerCompareHour - kPeripheralRegsBase];
+    }
+    if ((alarm_select & 0x04u) != 0) {
+      alarm_factor = alarm_factor &&
+                     (clock_timer_day_count(peripheral_regs_) & 0x1fu) ==
+                         peripheral_regs_[kClockTimerCompareDay - kPeripheralRegsBase];
+    }
+
+    if (interrupt_factor) {
+      control = static_cast<std::uint8_t>(control | 0x02u);
+    }
+    if (alarm_factor) {
+      control = static_cast<std::uint8_t>(control | 0x01u);
+    }
+    if (interrupt_factor || alarm_factor) {
+      set_interrupt_flag(kClockTimerFactorFlag, kClockTimerFactorMask);
+    }
+  }
 }
 
 void Bus::advance_lcdc(std::uint64_t cycles) {

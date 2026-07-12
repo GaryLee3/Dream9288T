@@ -203,6 +203,8 @@ public:
   void clear_serial_output();
 
   [[nodiscard]] std::uint16_t fetch16(std::uint32_t address);
+  [[nodiscard]] std::uint64_t executable_page_generation(std::uint32_t address) const;
+  void watch_executable_page(std::uint32_t address);
   [[nodiscard]] std::uint8_t read8(std::uint32_t address);
   [[nodiscard]] std::uint16_t read16(std::uint32_t address);
   [[nodiscard]] std::uint32_t read32(std::uint32_t address);
@@ -305,12 +307,21 @@ private:
                         std::uint8_t enable_mask = 0);
   void log_unknown(UnknownAccess::Kind kind, std::uint32_t address, std::uint32_t value = 0);
   void note_vram_write(std::uint32_t address, std::uint8_t value);
+  void note_executable_write(Region region, std::size_t offset, std::size_t width);
 
   std::vector<std::uint8_t> ram_;
   std::vector<std::uint8_t> vram_;
   std::vector<std::uint8_t> sdram_;
   std::vector<std::uint8_t> external_low_;
   std::vector<std::uint8_t> rom_;
+  std::vector<std::uint64_t> ram_code_page_generation_;
+  std::vector<std::uint64_t> vram_code_page_generation_;
+  std::vector<std::uint64_t> sdram_code_page_generation_;
+  std::vector<std::uint64_t> external_low_code_page_generation_;
+  std::vector<std::uint8_t> ram_code_page_watched_;
+  std::vector<std::uint8_t> vram_code_page_watched_;
+  std::vector<std::uint8_t> sdram_code_page_watched_;
+  std::vector<std::uint8_t> external_low_code_page_watched_;
   std::vector<std::uint8_t> nand_dump_;
   std::vector<std::uint8_t> nand_original_dump_;
   std::vector<NandDirtyRange> nand_dirty_ranges_;
@@ -324,6 +335,9 @@ private:
   mutable std::uint32_t nand_remap_score_ = 0;
   std::ostream *nand_trace_ = nullptr;
   std::uint32_t current_pc_ = 0;
+  std::uint32_t mp3_duration_field_address_ = 0;
+  std::uint32_t mp3_duration_field_last_ms_ = 0;
+  std::uint64_t mp3_duration_sdi_baseline_ = 0;
   std::uint32_t current_sp_ = 0;
   bool io_diagnostics_enabled_ = true;
   bool io_observation_enabled_ = true;

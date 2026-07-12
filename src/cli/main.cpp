@@ -73,6 +73,7 @@ struct VramImageDumpRequest {
   bool bmp = false;
   bool lcdc = false;
   bool raw_rgb_stdout = false;
+  bool raw_2bpp_stdout = false;
 };
 
 struct LiveStatusRequest {
@@ -208,6 +209,16 @@ struct LiveRuntimeMetrics {
   bool live_output_wall_pacing_enabled = false;
   std::uint32_t live_output_min_interval_ms = 0;
   std::uint64_t live_output_skip_count = 0;
+  bool jit_supported = false;
+  bool jit_enabled = false;
+  std::uint64_t jit_lookups = 0;
+  std::uint64_t jit_hits = 0;
+  std::uint64_t jit_compile_count = 0;
+  std::uint64_t jit_fallback_count = 0;
+  std::uint64_t jit_code_bytes = 0;
+  std::uint64_t jit_block_runs = 0;
+  std::uint64_t jit_block_instructions = 0;
+  std::uint64_t jit_block_compile_count = 0;
   std::uint64_t wait_skip_count = 0;
   std::uint64_t wait_skip_instruction_count = 0;
   std::uint64_t wait_skip_charged_steps = 0;
@@ -359,6 +370,8 @@ struct Options {
   bool force_dt2_tp_calibration_ok = false;
   bool force_d300_tp_calibration_ok = false;
   bool force_9288t_tp_calibration_ok = false;
+  bool suppress_9288t_boot_dialogs = false;
+  bool jit = false;
   bool uart_log_pc = false;
   bool disable_power_on_music = false;
   bool nand_read_only = false;
@@ -533,6 +546,92 @@ bool range_overlaps(std::uint32_t start, std::uint64_t bytes,
   return static_cast<std::uint64_t>(start) < protected_end && end > protected_start;
 }
 
+bool preview_jit_block_stop_before(void *, std::uint32_t pc) {
+  if (pc < c33::Bus::kExternalSdramBase || pc >= 0x04000000u) {
+    return true;
+  }
+  // Software floating-point entry points are replaced by Cpu helpers and may
+  // not be crossed as ordinary sequential code.
+  if (pc >= 0x02085000u && pc < 0x02085c00u) {
+    return true;
+  }
+  if ((pc >= 0x020f4928u && pc <= 0x020f4950u) ||
+      (pc >= 0x020f7200u && pc < 0x020f73e8u) ||
+      (pc >= 0x02120900u && pc <= 0x021209b8u) ||
+      (pc >= 0x02152da4u && pc <= 0x02153262u)) {
+    return true;
+  }
+  switch (pc) {
+  case 0x02008cc8u:
+  case 0x02019554u:
+  case 0x0201d422u:
+  case 0x02032db2u:
+  case 0x020344e8u:
+  case 0x02034596u:
+  case 0x020345b4u:
+  case 0x0204a1c8u:
+  case 0x0204ab04u:
+  case 0x0204ab50u:
+  case 0x0204ac54u:
+  case 0x0204ac58u:
+  case 0x020f5feeu:
+  case 0x020f6028u:
+  case 0x020f602eu:
+  case 0x020fb406u:
+  case 0x020feba6u:
+  case 0x020fecc0u:
+  case 0x020fecc8u:
+  case 0x020fecd0u:
+  case 0x0211f942u:
+  case 0x02120c78u:
+  case 0x021333e8u:
+  case 0x021367beu:
+  case 0x021367e2u:
+  case 0x0213994cu:
+  case 0x0213a170u:
+  case 0x0213a172u:
+  case 0x0214cf62u:
+  case 0x0214d068u:
+  case 0x0214d088u:
+  case 0x0214d0a8u:
+  case 0x0214d0bau:
+  case 0x0214d1b6u:
+  case 0x0214e3c2u:
+  case 0x0214e548u:
+  case 0x0214e56au:
+  case 0x0214e57au:
+  case 0x0214e6d8u:
+  case 0x0214e7d2u:
+  case 0x0214e830u:
+  case 0x0214e834u:
+  case 0x0214eb9eu:
+  case 0x0214ecd0u:
+  case 0x0214ed00u:
+  case 0x0214ed02u:
+  case 0x0214ef98u:
+  case 0x0214fb80u:
+  case 0x02151440u:
+  case 0x02151a78u:
+  case 0x02151b4au:
+  case 0x021524f4u:
+  case 0x02152d86u:
+  case 0x02152da4u:
+  case 0x0215405cu:
+  case 0x02154498u:
+  case 0x02154ad6u:
+  case 0x021772fcu:
+  case 0x021776d0u:
+  case 0x02178ba6u:
+  case 0x02178baeu:
+  case 0x02178bb0u:
+  case 0x02179a3au:
+  case 0x0217b836u:
+    return true;
+  default:
+    return false;
+  }
+}
+
 bool runtime_low_memory_write_is_protected(std::uint32_t pc, std::uint32_t destination,
                                            std::uint64_t bytes) {
   return pc >= kRuntimeKernelPcBase &&
@@ -570,6 +669,7 @@ void usage() {
                "              [--dump-lcdc-bmp FILE WIDTH HEIGHT] (use 0 0 for LCDC size)\n"
                "              [--live-lcdc-bmp FILE WIDTH HEIGHT INTERVAL_STEPS] (use 0 0 for LCDC size)\n"
                "              [--live-lcdc-rgb-stdout INTERVAL_STEPS]\n"
+               "              [--live-lcdc-2bpp-stdout INTERVAL_STEPS]\n"
               "              [--live-vs1003-audio-stdout]\n"
               "              [--live-status-js FILE INTERVAL_STEPS]\n"
               "              [--live-input-file FILE INTERVAL_STEPS]\n"
@@ -581,6 +681,7 @@ void usage() {
               "              [--wake-key1-release-steps STEPS] [--wake-key1-repeat]\n"
               "              [--fast-forward-delay-loops] [--skip-wait-loops] [--wait-skip-kinds LIST]\n"
               "              [--compress-wait-skip-steps]\n"
+              "              [--jit] [--no-jit]\n"
               "              [--force-lcdc-240x160-2bpp] [--force-lcdc-160x240-2bpp]\n"
               "              [--force-lcdc-320x240-2bpp]\n"
               "              [--force-lcdc-screen-start VALUE]\n"
@@ -588,6 +689,7 @@ void usage() {
               "              [--disable-power-on-music]\n"
               "              [--emulate-loader-poweridle]\n"
               "              [--force-9288t-tp-calibration-ok]\n"
+              "              [--suppress-9288t-boot-dialogs]\n"
               "              [--matrix-key ROW:COL] [--matrix-key-code CODE] [--matrix-key-release-steps STEPS]\n"
               "              [--hook-printf ADDR] [--debug-output FILE] [--uart-log FILE] [--uart-log-pc]\n"
               "              [--nand-trace-log FILE] [--nand-dump-base-offset OFFSET]\n"
@@ -1117,6 +1219,18 @@ bool parse_args(int argc, char **argv, Options &options) {
         return false;
       }
       options.vram_image_dumps.push_back(std::move(dump));
+    } else if (arg == "--live-lcdc-2bpp-stdout") {
+      if (i + 1 >= argc) {
+        return false;
+      }
+      VramImageDumpRequest dump;
+      dump.lcdc = true;
+      dump.raw_2bpp_stdout = true;
+      dump.path = "<stdout>";
+      if (!parse_u32(argv[++i], dump.live_interval) || dump.live_interval == 0) {
+        return false;
+      }
+      options.vram_image_dumps.push_back(std::move(dump));
     } else if (arg == "--live-status-js") {
       if (i + 2 >= argc) {
         return false;
@@ -1145,6 +1259,12 @@ bool parse_args(int argc, char **argv, Options &options) {
       options.force_d300_tp_calibration_ok = true;
     } else if (arg == "--force-9288t-tp-calibration-ok") {
       options.force_9288t_tp_calibration_ok = true;
+    } else if (arg == "--suppress-9288t-boot-dialogs") {
+      options.suppress_9288t_boot_dialogs = true;
+    } else if (arg == "--jit") {
+      options.jit = true;
+    } else if (arg == "--no-jit") {
+      options.jit = false;
     } else if (arg == "--help" || arg == "-h") {
       return false;
     } else if (options.rom_path.empty()) {
@@ -1545,6 +1665,8 @@ struct LiveInputStdinQueue {
   std::mutex mutex;
   std::deque<LiveInputStdinEvent> events;
   std::atomic_bool pending{false};
+  std::atomic_bool shutdown_requested{false};
+  std::atomic_bool live_status_enabled{true};
 };
 
 LiveInputStdinQueue &live_input_stdin_queue() {
@@ -1719,7 +1841,7 @@ void apply_live_input_body(c33::Bus &bus, LiveInputState &state, const std::stri
   }
   constexpr std::uint64_t kTapSettleSteps = 250000ull;
   constexpr std::uint64_t kTapHoldSteps = 2500000ull;
-  constexpr std::uint64_t kKeyMinHoldUs = 200000ull;
+  constexpr std::uint64_t kKeyMinHoldUs = 100000ull;
   constexpr std::uint64_t kKeyMaxHoldUs = 4000000ull;
 
   auto target_rows = released_live_matrix_rows();
@@ -1948,12 +2070,27 @@ void apply_live_input_file(c33::Bus &bus, LiveInputState &state, const LiveInput
 }
 
 void start_live_input_stdin_reader() {
+  auto &input_queue = live_input_stdin_queue();
+  input_queue.shutdown_requested.store(false, std::memory_order_release);
+  const char *on_demand = std::getenv("C33_LIVE_STATUS_ON_DEMAND");
+  input_queue.live_status_enabled.store(
+      on_demand == nullptr || on_demand[0] == '\0' || on_demand[0] == '0',
+      std::memory_order_release);
   std::thread([] {
     std::string line;
     auto &queue = live_input_stdin_queue();
     while (std::getline(std::cin, line)) {
       if (!line.empty() && line.back() == '\r') {
         line.pop_back();
+      }
+      if (line == "host:shutdown") {
+        queue.shutdown_requested.store(true, std::memory_order_release);
+        queue.pending.store(true, std::memory_order_release);
+        continue;
+      }
+      if (line == "host:status:on" || line == "host:status:off") {
+        queue.live_status_enabled.store(line == "host:status:on", std::memory_order_release);
+        continue;
       }
       std::lock_guard<std::mutex> lock(queue.mutex);
       if (queue.events.size() >= 512u) {
@@ -4724,7 +4861,7 @@ double average_us(std::uint64_t total, std::uint64_t count) {
 }
 
 void record_live_image_write(const VramImageDumpRequest &dump, std::uint64_t elapsed_microseconds) {
-  if (dump.raw_rgb_stdout) {
+  if (dump.raw_rgb_stdout || dump.raw_2bpp_stdout) {
     ++g_live_metrics.raw_frame_write_count;
     g_live_metrics.last_raw_frame_write_us = elapsed_microseconds;
     g_live_metrics.max_raw_frame_write_us =
@@ -4788,6 +4925,32 @@ bool write_rgb_stdout_frame(std::uint32_t width, std::uint32_t height, std::uint
       std::fwrite(rgb.data(), 1, rgb.size(), stdout) != rgb.size() ||
       std::fflush(stdout) != 0) {
     error = "failed to write raw RGB frame to stdout";
+    return false;
+  }
+  return true;
+}
+
+bool write_2bpp_stdout_frame(std::uint32_t width, std::uint32_t height, std::uint64_t frame_count,
+                             const std::vector<std::uint8_t> &packed, std::string &error) {
+  if (width > 0xffffu || height > 0xffffu || packed.size() > 0xffffffffull) {
+    error = "packed 2bpp frame dimensions exceed protocol limits";
+    return false;
+  }
+
+  std::array<std::uint8_t, 20> header{};
+  header[0] = 'C';
+  header[1] = '3';
+  header[2] = 'P';
+  header[3] = '2';
+  put_le16(header, 4u, static_cast<std::uint16_t>(width));
+  put_le16(header, 6u, static_cast<std::uint16_t>(height));
+  put_le64(header, 8u, frame_count);
+  put_le32(header, 16u, static_cast<std::uint32_t>(packed.size()));
+
+  if (std::fwrite(header.data(), 1, header.size(), stdout) != header.size() ||
+      std::fwrite(packed.data(), 1, packed.size(), stdout) != packed.size() ||
+      std::fflush(stdout) != 0) {
+    error = "failed to write packed 2bpp frame to stdout";
     return false;
   }
   return true;
@@ -5365,6 +5528,16 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             "    liveOutputWallPacingEnabled: %s,\n"
                             "    liveOutputMinIntervalMs: %u,\n"
                             "    liveOutputSkipCount: %llu,\n"
+                            "    jitSupported: %s,\n"
+                            "    jitEnabled: %s,\n"
+                            "    jitLookups: %llu,\n"
+                            "    jitHits: %llu,\n"
+                            "    jitCompileCount: %llu,\n"
+                            "    jitFallbackCount: %llu,\n"
+                            "    jitCodeBytes: %llu,\n"
+                            "    jitBlockRuns: %llu,\n"
+                            "    jitBlockInstructions: %llu,\n"
+                            "    jitBlockCompileCount: %llu,\n"
                             "    waitSkipCount: %llu,\n"
                             "    waitSkipInstructions: %llu,\n"
                             "    waitSkipChargedSteps: %llu,\n"
@@ -5705,6 +5878,16 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             g_live_metrics.live_output_wall_pacing_enabled ? "true" : "false",
                             g_live_metrics.live_output_min_interval_ms,
                             static_cast<unsigned long long>(g_live_metrics.live_output_skip_count),
+                            g_live_metrics.jit_supported ? "true" : "false",
+                            g_live_metrics.jit_enabled ? "true" : "false",
+                            static_cast<unsigned long long>(g_live_metrics.jit_lookups),
+                            static_cast<unsigned long long>(g_live_metrics.jit_hits),
+                            static_cast<unsigned long long>(g_live_metrics.jit_compile_count),
+                            static_cast<unsigned long long>(g_live_metrics.jit_fallback_count),
+                            static_cast<unsigned long long>(g_live_metrics.jit_code_bytes),
+                            static_cast<unsigned long long>(g_live_metrics.jit_block_runs),
+                            static_cast<unsigned long long>(g_live_metrics.jit_block_instructions),
+                            static_cast<unsigned long long>(g_live_metrics.jit_block_compile_count),
                             static_cast<unsigned long long>(g_live_metrics.wait_skip_count),
                             static_cast<unsigned long long>(g_live_metrics.wait_skip_instruction_count),
                             static_cast<unsigned long long>(g_live_metrics.wait_skip_charged_steps),
@@ -6019,6 +6202,29 @@ bool write_vram_image(c33::Bus &bus, const VramImageDumpRequest &dump, std::stri
   if (pixel_count > static_cast<unsigned long long>(std::numeric_limits<std::size_t>::max() / 3u)) {
     error = "VRAM image is too large";
     return false;
+  }
+
+  if (dump.raw_2bpp_stdout) {
+    if (bpp != 2u || !lcdc_lutpass || lcdc_color) {
+      error = "native 2bpp stdout requires a grayscale 2bpp LUT-pass LCDC mode";
+      return false;
+    }
+    const auto packed_bytes = static_cast<std::size_t>((pixel_count + 3ull) / 4ull);
+    std::vector<std::uint8_t> packed(packed_bytes, lcdc_blank && lcdc_invert ? 0xffu : 0x00u);
+    if (!lcdc_blank) {
+      const auto &pixels = *source;
+      for (unsigned long long pixel = 0; pixel < pixel_count; ++pixel) {
+        const auto source_pixel =
+            (pixel / width) * static_cast<unsigned long long>(source_width) + (pixel % width);
+        const auto source_byte = pixels[static_cast<std::size_t>(source_offset + source_pixel / 4ull)];
+        const auto source_shift = 6u - static_cast<unsigned>(source_pixel & 3ull) * 2u;
+        const auto index = static_cast<std::uint8_t>((source_byte >> source_shift) & 0x03u);
+        const auto target_shift = 6u - static_cast<unsigned>(pixel & 3ull) * 2u;
+        packed[static_cast<std::size_t>(pixel / 4ull)] = static_cast<std::uint8_t>(
+            packed[static_cast<std::size_t>(pixel / 4ull)] | (index << target_shift));
+      }
+    }
+    return write_2bpp_stdout_frame(width, height, bus.lcdc_frame_count(), packed, error);
   }
 
   std::vector<std::uint8_t> rgb(static_cast<std::size_t>(pixel_count * 3ull), 0);
@@ -6480,7 +6686,9 @@ int main(int argc, char **argv) {
   }
   const bool has_raw_stdout_output =
       std::any_of(options.vram_image_dumps.begin(), options.vram_image_dumps.end(),
-                  [](const VramImageDumpRequest &dump) { return dump.raw_rgb_stdout; });
+                  [](const VramImageDumpRequest &dump) {
+                    return dump.raw_rgb_stdout || dump.raw_2bpp_stdout;
+                  });
   if ((has_raw_stdout_output || options.live_vs1003_audio_stdout) && !set_stdout_binary_mode()) {
     std::cerr << "failed to switch stdout to binary mode\n";
     return 1;
@@ -6684,6 +6892,21 @@ int main(int argc, char **argv) {
   }
 
   c33::Cpu cpu(bus);
+  cpu.set_jit_enabled(options.jit);
+  const auto sync_jit_metrics = [&]() {
+    const auto &stats = cpu.jit_stats();
+    g_live_metrics.jit_supported = cpu.jit_supported();
+    g_live_metrics.jit_enabled = cpu.jit_enabled();
+    g_live_metrics.jit_lookups = stats.lookups;
+    g_live_metrics.jit_hits = stats.hits;
+    g_live_metrics.jit_compile_count = stats.compile_count;
+    g_live_metrics.jit_fallback_count = stats.fallback_count;
+    g_live_metrics.jit_code_bytes = stats.code_bytes;
+    g_live_metrics.jit_block_runs = stats.block_runs;
+    g_live_metrics.jit_block_instructions = stats.block_instructions;
+    g_live_metrics.jit_block_compile_count = stats.block_compile_count;
+  };
+  sync_jit_metrics();
   if (options.has_entry) {
     cpu.state().clear();
     cpu.state().pc = options.entry & 0x0ffffffeu;
@@ -6784,6 +7007,13 @@ int main(int argc, char **argv) {
   std::uint32_t log_9288t_fopen_path_count = 0;
   std::uint32_t suppress_9288t_date_prompt_count = 0;
   std::uint32_t suppress_9288t_time_autostart_count = 0;
+  c33::CpuState resume_9288t_date_prompt_state{};
+  std::vector<std::uint8_t> resume_9288t_date_prompt_ram;
+  std::vector<std::uint8_t> resume_9288t_date_prompt_vram;
+  std::vector<std::uint8_t> resume_9288t_date_prompt_sdram;
+  std::vector<std::uint8_t> resume_9288t_date_prompt_external_low;
+  bool resume_9288t_date_prompt_state_valid = false;
+  std::uint32_t resume_9288t_date_prompt_count = 0;
   std::uint32_t log_9288t_fopen_branch_count = 0;
   std::uint32_t log_9288t_data_fopen_count = 0;
   std::uint32_t log_9288t_dictionary_open_detail_count = 0;
@@ -6913,7 +7143,10 @@ int main(int argc, char **argv) {
   g_live_metrics.live_input_stdin_poll_interval_steps =
       options.live_input_stdin ? static_cast<std::uint32_t>(kLiveInputStdinPollIntervalSteps) : 0u;
   static constexpr auto kInteractiveLiveOutputMinInterval = std::chrono::milliseconds(16);
-  static constexpr auto kInteractiveLiveStatusMinInterval = std::chrono::milliseconds(100);
+  // The browser only reads the diagnostic status at 500 ms by default.  Writing
+  // the same large JavaScript object ten times per second needlessly competes
+  // with the emulation and display threads, even while diagnostics are hidden.
+  static constexpr auto kInteractiveLiveStatusMinInterval = std::chrono::milliseconds(500);
   const bool live_output_wall_pacing = g_live_metrics.preview_mode == "interactive";
   g_live_metrics.live_output_wall_pacing_enabled = live_output_wall_pacing;
   g_live_metrics.live_output_min_interval_ms =
@@ -6926,7 +7159,8 @@ int main(int argc, char **argv) {
     }
     const bool frame_due = live_frame_count != 0 && live_frame_count != live_dump_last_frames[dump_index];
     const bool step_due = executed_steps >= live_dump_next_steps[dump_index];
-    const bool raw_interactive_frame_only = live_output_wall_pacing && dump.raw_rgb_stdout;
+    const bool raw_interactive_frame_only =
+        live_output_wall_pacing && (dump.raw_rgb_stdout || dump.raw_2bpp_stdout);
     if (raw_interactive_frame_only) {
       if (!frame_due) {
         if (step_due) {
@@ -6992,7 +7226,9 @@ int main(int argc, char **argv) {
     live_vs1003_audio_first_pending = std::chrono::steady_clock::time_point::min();
     return true;
   };
-  static constexpr auto kNandPersistenceMaxDelay = std::chrono::milliseconds(100);
+  // Keep writable NAND crash-safe without continually flushing tiny dirty
+  // ranges.  A normal shutdown still forces the final pending ranges to disk.
+  static constexpr auto kNandPersistenceMaxDelay = std::chrono::seconds(2);
   static constexpr std::uint64_t kNandPersistenceCheckSteps = 10000u;
   auto nand_persistence_last_flush = std::chrono::steady_clock::now();
   std::uint64_t nand_persistence_next_check = 0;
@@ -7013,6 +7249,10 @@ int main(int argc, char **argv) {
     }
     nand_persistence_last_flush = now;
     return true;
+  };
+  const auto live_status_output_enabled = [&]() {
+    return !options.live_input_stdin ||
+           live_input_stdin_queue().live_status_enabled.load(std::memory_order_acquire);
   };
   bus.set_bus_access_observation_enabled(options.observe_bus_accesses);
   force_configured_lcdc(bus, options);
@@ -7066,6 +7306,10 @@ int main(int argc, char **argv) {
     return true;
   };
   while (executed_steps < options.steps && !cpu.state().faulted) {
+    if (options.live_input_stdin &&
+        live_input_stdin_queue().shutdown_requested.load(std::memory_order_acquire)) {
+      break;
+    }
     if (!flush_nand_persistence(false, error)) {
       std::cerr << error << "\n";
       return 1;
@@ -7257,7 +7501,7 @@ int main(int argc, char **argv) {
           }
           note_live_dump_written(dump_index, dump, live_frame_count, live_output_now);
         }
-        if (!options.live_status.path.empty()) {
+        if (!options.live_status.path.empty() && live_status_output_enabled()) {
           const bool wall_due =
               !live_output_wall_pacing ||
               live_status_last_wall_write == std::chrono::steady_clock::time_point::min() ||
@@ -7307,7 +7551,7 @@ int main(int argc, char **argv) {
           }
           note_live_dump_written(dump_index, dump, live_frame_count, live_output_now);
         }
-        if (!options.live_status.path.empty()) {
+        if (!options.live_status.path.empty() && live_status_output_enabled()) {
           const bool wall_due =
               !live_output_wall_pacing ||
               live_status_last_wall_write == std::chrono::steady_clock::time_point::min() ||
@@ -7356,7 +7600,7 @@ int main(int argc, char **argv) {
       if (debug_output != nullptr) {
         log_pc_outside_fault(*debug_output, cpu.state(), bus, executed_steps, trace_tail, trace_tail_next);
       }
-      if (!options.live_status.path.empty()) {
+      if (!options.live_status.path.empty() && live_status_output_enabled()) {
         write_live_status_js(cpu.state(), bus, executed_steps, options.live_status, error);
       }
       break;
@@ -7392,6 +7636,12 @@ int main(int argc, char **argv) {
         skip_9288t_resource_parse_error_log_count = 0;
         suppress_9288t_date_prompt_count = 0;
         suppress_9288t_time_autostart_count = 0;
+        resume_9288t_date_prompt_state_valid = false;
+        resume_9288t_date_prompt_ram.clear();
+        resume_9288t_date_prompt_vram.clear();
+        resume_9288t_date_prompt_sdram.clear();
+        resume_9288t_date_prompt_external_low.clear();
+        resume_9288t_date_prompt_count = 0;
         skip_9288t_os_sleep_logged = false;
         force_9288t_dictview_paint_injected = false;
         resource_init_call_injected = false;
@@ -7644,7 +7894,7 @@ int main(int argc, char **argv) {
         ++log_9288t_fopen_path_count;
       }
     }
-    if (pc == 0x0214e3c2u) {
+    if (options.suppress_9288t_boot_dialogs && pc == 0x0214e3c2u) {
       auto &state = cpu.state();
       std::uint32_t path_address = 0;
       const auto path = find_9288t_program_path_argument(bus, state, &path_address);
@@ -7668,7 +7918,24 @@ int main(int argc, char **argv) {
         in_9288t_boot_date_handler &&
         (registers_contain_9288t_date_time_prompt(bus, cpu.state()) ||
          stack_contains_9288t_date_time_prompt(bus, cpu.state()));
-    if ((pc == 0x020f722eu || has_9288t_date_prompt_argument) &&
+    if (!options.suppress_9288t_boot_dialogs &&
+        (pc == 0x020f722eu || has_9288t_date_prompt_argument) &&
+        !resume_9288t_date_prompt_state_valid && resume_9288t_date_prompt_count == 0u) {
+      resume_9288t_date_prompt_state = cpu.state();
+      // The warning's legacy reset path runs after nested GUI, allocator and
+      // scheduler activity. Rewinding only CpuState leaves those writable
+      // memories at a later point in time and eventually returns through a
+      // stale interrupt or heap frame. Snapshot the writable machine state so
+      // acknowledging the real firmware dialog is equivalent to taking its
+      // normal post-dialog branch, without hiding the dialog from the user.
+      resume_9288t_date_prompt_ram = bus.ram();
+      resume_9288t_date_prompt_vram = bus.vram();
+      resume_9288t_date_prompt_sdram = bus.sdram();
+      resume_9288t_date_prompt_external_low = bus.external_low();
+      resume_9288t_date_prompt_state_valid = true;
+    }
+    if (options.suppress_9288t_boot_dialogs &&
+        (pc == 0x020f722eu || has_9288t_date_prompt_argument) &&
         suppress_9288t_date_prompt_count == 0u) {
       auto &state = cpu.state();
       // This branch is the one-shot boot date-change warning.  Continuing at
@@ -9251,13 +9518,68 @@ int main(int argc, char **argv) {
     const auto cycles_before = cpu.state().cycles;
     bus.set_current_pc(pc);
     bus.set_current_sp(cpu.state().sp);
-    const auto cpu_step_start = std::chrono::steady_clock::now();
-    const auto result = cpu.step();
-    record_profile_duration(elapsed_us(cpu_step_start), g_live_metrics.cpu_step_count,
-                            g_live_metrics.total_cpu_step_us,
-                            g_live_metrics.last_cpu_step_us,
-                            g_live_metrics.max_cpu_step_us);
-    executed_steps += 1;
+    // The 9288T warning is a real, user-visible part of startup, but this
+    // firmware build closes it by calling the hardware reset vector. On the
+    // original device the reset controller restarts the boot flow; executing
+    // that low-ROM call literally in the emulator loses the active LCD page.
+    // Resume from the state saved at dialog entry and take the firmware's
+    // normal post-dialog cleanup only after the user dismisses the warning.
+    if (resume_9288t_date_prompt_state_valid && pc < 0x00000100u) {
+      const auto completed_cycles = cpu.state().cycles;
+      bus.ram() = std::move(resume_9288t_date_prompt_ram);
+      bus.vram() = std::move(resume_9288t_date_prompt_vram);
+      bus.sdram() = std::move(resume_9288t_date_prompt_sdram);
+      bus.external_low() = std::move(resume_9288t_date_prompt_external_low);
+      cpu.state() = resume_9288t_date_prompt_state;
+      cpu.state().pc = 0x020f73e8u;
+      cpu.state().cycles = std::max(cpu.state().cycles, completed_cycles) + 8u;
+      cpu.state().ext.clear();
+      cpu.state().delay.clear();
+      cpu.state().repeat.clear();
+      bus.set_ttbr(cpu.state().ttbr);
+      cpu.clear_jit_cache();
+      resume_9288t_date_prompt_state_valid = false;
+      ++resume_9288t_date_prompt_count;
+      if (debug_output != nullptr) {
+        *debug_output << "[9288t-date-change-dialog-completed step=" << std::dec
+                      << executed_steps << " cycles=" << cpu.state().cycles
+                      << " resume=0x020f73e8]\n";
+        debug_output->flush();
+      }
+      continue;
+    }
+    // High-resolution clock queries are surprisingly expensive on Windows.
+    // Sampling one instruction in 1024 preserves a useful diagnostic profile
+    // without putting two clock reads in the hottest interpreter path.
+    static constexpr std::uint64_t kCpuProfileSampleMask = 0x3ffu;
+    const bool sample_cpu_step = (executed_steps & kCpuProfileSampleMask) == 0u;
+    const auto cpu_step_start = sample_cpu_step ? std::chrono::steady_clock::now()
+                                                : std::chrono::steady_clock::time_point{};
+    const bool jit_block_runtime_enabled =
+        options.jit && !options.trace && options.trace_tail == 0u && !options.coverage &&
+        options.memory_watches.empty() && options.stop_pcs.empty() && options.stop_pc_hits.empty() &&
+        options.stop_register_values.empty() && options.printf_hook_pcs.empty() &&
+        !options.stop_on_unknown_access && !options.has_pc_outside_range && !options.has_pc_inside_range;
+    std::uint32_t logical_steps = 0;
+    const bool jit_block_probe_due = (executed_steps & 0x3fu) == 0u;
+    if (jit_block_runtime_enabled && !preview_jit_block_stop_before(nullptr, pc) &&
+        (jit_block_probe_due || cpu.jit_may_have_compiled_block(pc))) {
+      logical_steps = cpu.run_jit_block(32u, nullptr, preview_jit_block_stop_before);
+    }
+    c33::StepResult result;
+    if (logical_steps != 0u) {
+      result = {true, pc, bus.fetch16(pc), {}};
+    } else {
+      result = cpu.step();
+      logical_steps = 1u;
+    }
+    if (sample_cpu_step) {
+      record_profile_duration(elapsed_us(cpu_step_start), g_live_metrics.cpu_step_count,
+                              g_live_metrics.total_cpu_step_us,
+                              g_live_metrics.last_cpu_step_us,
+                              g_live_metrics.max_cpu_step_us);
+    }
+    executed_steps += logical_steps;
     if (!drain_uart_log(bus, uart_log, uart_log_channel, uart_log_line_start, options.uart_log_pc, result.pc)) {
       std::cerr << "failed to write UART log: " << options.uart_log_path << "\n";
       return 1;
@@ -9312,43 +9634,49 @@ int main(int argc, char **argv) {
       break;
     }
 
-    force_configured_lcdc(bus, options);
-    const auto live_frame_count = bus.lcdc_frame_count();
-    const auto live_output_now = std::chrono::steady_clock::now();
-    for (std::size_t dump_index = 0; dump_index < options.vram_image_dumps.size(); ++dump_index) {
-      const auto &dump = options.vram_image_dumps[dump_index];
-      if (!should_write_live_dump(dump_index, dump, live_frame_count, live_output_now)) {
-        continue;
+    // Poll live outputs in small instruction batches.  At the measured preview
+    // rate this is sub-millisecond, while avoiding a wall-clock query and LCDC
+    // reconfiguration check after every interpreted instruction.
+    static constexpr std::uint64_t kLiveOutputPollMask = 0x1ffu;
+    if (!live_output_wall_pacing || (executed_steps & kLiveOutputPollMask) == 0u) {
+      sync_jit_metrics();
+      force_configured_lcdc(bus, options);
+      const auto live_frame_count = bus.lcdc_frame_count();
+      const auto live_output_now = std::chrono::steady_clock::now();
+      for (std::size_t dump_index = 0; dump_index < options.vram_image_dumps.size(); ++dump_index) {
+        const auto &dump = options.vram_image_dumps[dump_index];
+        if (!should_write_live_dump(dump_index, dump, live_frame_count, live_output_now)) {
+          continue;
+        }
+        if (!write_vram_image_timed(bus, dump, error)) {
+          std::cerr << error << "\n";
+          return 1;
+        }
+        note_live_dump_written(dump_index, dump, live_frame_count, live_output_now);
       }
-      if (!write_vram_image_timed(bus, dump, error)) {
-        std::cerr << error << "\n";
-        return 1;
+      if (!options.live_status.path.empty() && live_status_output_enabled()) {
+        const bool frame_due = live_frame_count != 0 && live_frame_count != live_status_last_frame;
+        const bool step_due = executed_steps >= live_status_next_step;
+        if (frame_due || step_due) {
+          const bool wall_due =
+              !live_output_wall_pacing ||
+              live_status_last_wall_write == std::chrono::steady_clock::time_point::min() ||
+              live_output_now - live_status_last_wall_write >= kInteractiveLiveStatusMinInterval;
+          if (!wall_due) {
+            ++g_live_metrics.live_output_skip_count;
+            live_status_last_frame = live_frame_count;
+            live_status_next_step = executed_steps + options.live_status.interval;
+          } else {
+            if (!write_live_status_js(cpu.state(), bus, executed_steps, options.live_status, error)) {
+              std::cerr << error << "\n";
+              return 1;
+            }
+            live_status_last_frame = live_frame_count;
+            live_status_next_step = executed_steps + options.live_status.interval;
+            live_status_last_wall_write = live_output_now;
+          }
+        }
       }
-      note_live_dump_written(dump_index, dump, live_frame_count, live_output_now);
-    }
-    if (!options.live_status.path.empty()) {
-      const bool frame_due = live_frame_count != 0 && live_frame_count != live_status_last_frame;
-      const bool step_due = executed_steps >= live_status_next_step;
-      if (!frame_due && !step_due) {
-        continue;
-      }
-      const bool wall_due =
-          !live_output_wall_pacing ||
-          live_status_last_wall_write == std::chrono::steady_clock::time_point::min() ||
-          live_output_now - live_status_last_wall_write >= kInteractiveLiveStatusMinInterval;
-      if (!wall_due) {
-        ++g_live_metrics.live_output_skip_count;
-        live_status_last_frame = live_frame_count;
-        live_status_next_step = executed_steps + options.live_status.interval;
-        continue;
-      }
-      if (!write_live_status_js(cpu.state(), bus, executed_steps, options.live_status, error)) {
-        std::cerr << error << "\n";
-        return 1;
-      }
-      live_status_last_frame = live_frame_count;
-      live_status_next_step = executed_steps + options.live_status.interval;
-      live_status_last_wall_write = live_output_now;
     }
   }
 

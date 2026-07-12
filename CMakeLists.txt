@@ -10,6 +10,7 @@ add_library(c33emu_core
   src/c33/bus.cpp
   src/c33/cpu.cpp
   src/c33/disasm.cpp
+  src/c33/jit.cpp
   src/c33/vs1003.cpp
 )
 

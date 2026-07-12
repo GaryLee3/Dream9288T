@@ -1,6 +1,7 @@
 #pragma once
 
 #include "c33/bus.hpp"
+#include "c33/jit.hpp"
 #include "c33/psr.hpp"
 
 #include <array>
@@ -131,12 +132,22 @@ struct StepResult {
 
 class Cpu {
 public:
-  explicit Cpu(Bus &bus) : bus_(bus) {}
+  explicit Cpu(Bus &bus);
 
   void reset();
   StepResult step();
   bool request_external_interrupt(std::uint8_t index, std::uint8_t level);
   bool accept_pending_external_interrupt();
+  void set_jit_enabled(bool enabled) { jit_.set_enabled(enabled); }
+  void clear_jit_cache() { jit_.clear(); }
+  [[nodiscard]] bool jit_enabled() const { return jit_.enabled(); }
+  [[nodiscard]] bool jit_supported() const { return jit_.supported(); }
+  [[nodiscard]] const JitStats &jit_stats() const { return jit_.stats(); }
+  [[nodiscard]] bool jit_may_have_compiled_block(std::uint32_t pc) const {
+    return jit_.may_have_compiled_block(pc);
+  }
+  std::uint32_t run_jit_block(std::uint32_t max_instructions, void *stop_context = nullptr,
+                              bool (*stop_before)(void *, std::uint32_t) = nullptr);
 
   [[nodiscard]] CpuState &state() { return state_; }
   [[nodiscard]] const CpuState &state() const { return state_; }
@@ -177,6 +188,7 @@ private:
 
   Bus &bus_;
   CpuState state_{};
+  BaselineJit jit_{};
 };
 
 } // namespace c33

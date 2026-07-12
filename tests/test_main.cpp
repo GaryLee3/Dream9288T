@@ -1656,13 +1656,14 @@ void test_clock_timer_calendar_registers_advance_from_firmware_seed() {
   c33::Bus bus;
 
   bus.write8(0x00040151u, 0x02u);
-  bus.write8(0x00040154u, 58u);
   bus.write8(0x00040155u, 59u);
   bus.write8(0x00040156u, 23u);
   bus.write8(0x00040157u, 0xcfu);
   bus.write8(0x00040158u, 0x95u);
   bus.write8(0x00040151u, 0x01u);
 
+  bus.advance_peripherals(58u * 48000000u);
+  expect(bus.read8(0x00040154u) == 58u, "RTC seconds advance from the read-only divider chain");
   bus.advance_peripherals(2u * 48000000u);
 
   expect(bus.read8(0x00040154u) == 0u, "RTC seconds carry into minutes");
@@ -1676,6 +1677,53 @@ void test_clock_timer_calendar_registers_advance_from_firmware_seed() {
              bus.read8(0x00040155u) == 0u && bus.read8(0x00040156u) == 0u &&
              bus.read8(0x00040157u) == 0u && bus.read8(0x00040158u) == 0u,
          "RTC reset clears divider and calendar registers");
+}
+
+void test_clock_timer_alarm_interrupt_wakes_sleeping_cpu() {
+  c33::Bus bus;
+  std::vector<std::uint8_t> rom(0x410, 0);
+  const std::uint32_t boot = c33::Bus::kRomBase + 0x300;
+  const std::uint32_t handler = c33::Bus::kRomBase + 0x400;
+  put32(rom, 0, boot);
+  put32(rom, 65u * 4u, handler);
+  put16(rom, 0x300, psrset(4));
+  put16(rom, 0x302, class0_00(0b00001));
+  put16(rom, 0x304, class3(0b1011, 1, 1));
+  put16(rom, 0x400, class3(0b1011, 2, 9));
+  put16(rom, 0x402, class0_00(0b10011));
+  auto cpu = cpu_for(std::move(rom), bus);
+  cpu.state().sp = 0x300u;
+
+  bus.write8(0x00040151u, 0x02u);
+  bus.write8(0x00040155u, 5u);
+  bus.write8(0x00040156u, 10u);
+  bus.write8(0x00040157u, 3u);
+  bus.write8(0x00040159u, 6u);
+  bus.write8(0x0004015au, 10u);
+  bus.write8(0x0004015bu, 3u);
+  bus.write8(0x00040152u, 0xfcu); // no periodic factor; day/hour/minute alarm
+  bus.write8(0x0004026bu, 0x03u);
+  bus.write8(0x00040277u, 0x02u);
+  bus.write8(0x00040151u, 0x01u);
+
+  expect(cpu.step().ok, "psrset enables interrupts before RTC wakeup");
+  expect(cpu.step().ok, "slp executes before RTC alarm wakeup");
+  expect(cpu.state().halt_mode == c33::HaltMode::Sleep, "CPU enters SLEEP before the RTC alarm");
+
+  bus.advance_sleep_wakeup(60u * 48000000u);
+  expect((bus.read8(0x00040152u) & 0x01u) != 0u, "RTC comparison match sets TCAF");
+  expect((bus.read8(0x00040287u) & 0x02u) != 0u, "RTC alarm sets the interrupt-controller FCTM flag");
+  for (const auto &request : bus.interrupt_requests()) {
+    cpu.request_external_interrupt(request.index, request.level);
+  }
+  expect(cpu.step().ok, "RTC alarm interrupt wakes the sleeping CPU");
+  expect(cpu.state().pc == handler, "RTC alarm vectors through external interrupt 65");
+  expect(!cpu.state().halted, "accepted RTC alarm clears SLEEP state");
+  expect(cpu.step().ok, "RTC alarm handler executes");
+  expect(cpu.state().r[2] == 9u, "RTC alarm handler ran");
+
+  bus.write8(0x00040152u, 0xfdu);
+  expect((bus.read8(0x00040152u) & 0x01u) == 0u, "writing one clears TCAF without changing alarm selection");
 }
 
 void test_timer_interrupt_wakes_halted_cpu() {
@@ -3070,6 +3118,71 @@ void test_vs1003_device_dreq_and_mp3_header_state() {
          "VS1003 audio stream drains remaining bytes");
 }
 
+void test_vs1003_mp3_decode_time_follows_complete_frames() {
+  c33::vs1003::Device device;
+  device.advance(16600u);
+
+  constexpr std::size_t kFrameBytes = 418u;
+  constexpr std::size_t kFrames = 39u;
+  for (std::size_t frame = 0; frame < kFrames; ++frame) {
+    const std::uint8_t header[] = {0xffu, 0xfau, 0x93u, 0xc0u};
+    for (const auto value : header) {
+      device.sdi_write(value);
+    }
+    for (std::size_t index = sizeof(header); index < kFrameBytes; ++index) {
+      device.sdi_write(0u);
+    }
+    device.advance(kFrameBytes * 1152u);
+    if (frame == 0) {
+      expect(device.sci_read(c33::vs1003::Device::kSciDecodeTime) == 0u,
+             "VS1003 keeps sub-second MP3 frame time below one decoded second");
+      device.advance(48000000ull * 120u);
+      expect(device.sci_read(c33::vs1003::Device::kSciDecodeTime) == 0u,
+             "VS1003 MP3 decode time does not run ahead on peripheral wall clocks");
+    }
+  }
+
+  expect(device.sci_read(c33::vs1003::Device::kSciDecodeTime) == 1u,
+         "VS1003 derives MP3 decode time from the 39 complete 128 kbps frames");
+  device.advance(48000000ull * 120u);
+  expect(device.sci_read(c33::vs1003::Device::kSciDecodeTime) == 1u,
+         "VS1003 MP3 decode time stops when no additional complete frames arrive");
+}
+
+void test_vs1003_id3_and_mp3_bitrate_metadata() {
+  const auto inspect = [](std::uint8_t bitrate_index) {
+    c33::vs1003::Device device;
+    for (const auto value : {0xffu, 0xfbu, static_cast<unsigned>(bitrate_index << 4u), 0x64u}) {
+      device.sdi_write(static_cast<std::uint8_t>(value));
+    }
+    return device;
+  };
+
+  auto low = inspect(1u);
+  auto medium = inspect(9u);
+  auto high = inspect(14u);
+  expect(low.mp3_bitrate_kbps() == 32u && medium.mp3_bitrate_kbps() == 128u &&
+             high.mp3_bitrate_kbps() == 320u,
+         "VS1003 reports MPEG-1 Layer III bitrate across low, medium, and high-rate streams");
+  expect(medium.sample_rate_hz() == 44100u && medium.channel_count() == 2u,
+         "VS1003 reports MP3 sample rate and stereo channel count");
+
+  c33::vs1003::Device tagged;
+  const std::uint8_t id3_header[] = {'I', 'D', '3', 4u, 0u, 0u, 0u, 0u, 0u, 20u};
+  for (const auto value : id3_header) {
+    tagged.sdi_write(value);
+  }
+  for (unsigned index = 0; index < 20u; ++index) {
+    tagged.sdi_write(0u);
+  }
+  for (const auto value : {0xffu, 0xfbu, 0x90u, 0x64u}) {
+    tagged.sdi_write(static_cast<std::uint8_t>(value));
+  }
+  expect(tagged.id3_tag_bytes() == 30u, "VS1003 parses the ID3v2 synchsafe tag length");
+  expect(tagged.stream_kind() == c33::vs1003::StreamKind::Mp3 && tagged.mp3_bitrate_kbps() == 128u,
+         "VS1003 finds the MP3 frame after an ID3v2 tag");
+}
+
 void test_vs1003_sdi_test_commands_are_control_not_audio() {
   c33::vs1003::Device device;
 
@@ -3219,6 +3332,38 @@ void bus_vs1003_sci_write(c33::Bus &bus, std::uint8_t index, std::uint16_t value
   bus.write8(0x00300020u, 0x02u);
 }
 
+void test_9288t_mp3_duration_field_uses_parsed_frames() {
+  c33::Bus bus;
+  bus.set_sdram_size(16u * 1024u * 1024u);
+  constexpr std::uint32_t kDurationField = 0x02290000u;
+  bus.set_current_pc(0x0214471au);
+  bus.write32(kDurationField, 0x7fffffffu);
+  expect(bus.read32(kDurationField) == 0u,
+         "9288T MP3 duration sentinel is hidden until decoder frames provide a duration");
+
+  bus.set_current_pc(0x02141d30u);
+  bus.advance_peripherals(16600u);
+  bus.write8(0x00300020u, 0x02u);
+  constexpr std::size_t kFrameBytes = 418u;
+  for (std::size_t frame = 0; frame < 39u; ++frame) {
+    const std::uint8_t header[] = {0xffu, 0xfau, 0x93u, 0xc0u};
+    for (const auto value : header) {
+      bus.write8(0x003a0002u, value);
+    }
+    for (std::size_t index = sizeof(header); index < kFrameBytes; ++index) {
+      bus.write8(0x003a0002u, 0u);
+    }
+    bus.advance_peripherals(kFrameBytes * 1152u);
+  }
+
+  const auto duration_ms = bus.read32(kDurationField);
+  expect(duration_ms >= 1000u && duration_ms < 1050u,
+         "9288T MP3 total-duration field receives parsed frame milliseconds");
+  bus.advance_peripherals(48000000ull * 120u);
+  expect(bus.read32(kDurationField) == duration_ms,
+         "9288T MP3 total duration stops changing when no more frames arrive");
+}
+
 void test_vs1003_bus_bridge_sci_sdi_and_dreq() {
   c33::Bus bus;
 
@@ -3342,6 +3487,179 @@ void test_basic_disasm_labels_traceable_opcodes() {
          "disasm names DP-relative word store");
 }
 
+void test_x64_baseline_jit_matches_interpreter() {
+  c33::Bus interpreter_bus;
+  c33::Bus block_bus;
+  const std::vector<std::uint16_t> block_ops = {
+      class3(0b1011, 1, 0x3f),
+      class3(0b1000, 1, 0x01),
+      class3(0b1001, 2, 0x03),
+      class3(0b1010, 2, 0x3f),
+      class1(0b00010, 3, 2),
+      class1(0b00110, 3, 1),
+      class1(0b01010, 3, 2),
+      class3(0b1100, 2, 0x1f),
+      class3(0b1101, 3, 0x08),
+      class1(0b01110, 4, 3),
+      class0_jump(0b01111, 8),
+  };
+  auto interpreter = cpu_for(rom_with_words(block_ops), interpreter_bus);
+  auto block_jit = cpu_for(rom_with_words(block_ops), block_bus);
+  block_jit.set_jit_enabled(true);
+  interpreter.state().r[2] = block_jit.state().r[2] = 0x800000ffu;
+  const auto entry = interpreter.state().pc;
+  for (int iteration = 0; iteration < 24; ++iteration) {
+    interpreter.state().pc = entry;
+    block_jit.state().pc = entry;
+    for (std::size_t index = 0; index < block_ops.size(); ++index) {
+      expect(interpreter.step().ok, "block JIT interpreter oracle executes");
+    }
+    const auto executed = block_jit.run_jit_block(static_cast<std::uint32_t>(block_ops.size()));
+    if (executed == 0) {
+      for (std::size_t index = 0; index < block_ops.size(); ++index) {
+        expect(block_jit.step().ok, "block JIT warmup fallback executes");
+      }
+    } else {
+      expect(executed == block_ops.size(), "block JIT executes the complete pure block");
+    }
+  }
+  expect(block_jit.state().r == interpreter.state().r, "block JIT registers match interpreter");
+  expect(block_jit.state().psr.value() == interpreter.state().psr.value(),
+         "block JIT PSR matches interpreter");
+  expect(block_jit.state().cycles == interpreter.state().cycles, "block JIT cycles match interpreter");
+  if (block_jit.jit_supported()) {
+    expect(block_jit.jit_stats().block_compile_count >= 1, "block JIT compiles a native basic block");
+    expect(block_jit.jit_stats().block_runs >= 1, "block JIT runs a native basic block");
+    expect(block_jit.jit_stats().block_instructions >= block_ops.size(),
+           "block JIT counts native block instructions");
+  }
+}
+
+void test_x64_baseline_jit_conditional_branch_matches_interpreter() {
+  const auto run_case = [](std::uint8_t compare_value, const char *label) {
+    c33::Bus interpreter_bus;
+    c33::Bus block_bus;
+    const std::vector<std::uint16_t> block_ops = {
+        class0_00(0b00000),
+        class3(0b1011, 1, 7),
+        class3(0b1010, 1, compare_value),
+        class0_jump(0b01100, 6),
+    };
+    auto interpreter = cpu_for(rom_with_words(block_ops), interpreter_bus);
+    auto block_jit = cpu_for(rom_with_words(block_ops), block_bus);
+    block_jit.set_jit_enabled(true);
+    const auto entry = interpreter.state().pc;
+    for (int iteration = 0; iteration < 16; ++iteration) {
+      interpreter.state().pc = entry;
+      block_jit.state().pc = entry;
+      for (std::size_t index = 0; index < block_ops.size(); ++index) {
+        expect(interpreter.step().ok, std::string(label) + " interpreter executes");
+      }
+      const auto executed = block_jit.run_jit_block(static_cast<std::uint32_t>(block_ops.size()));
+      if (executed == 0u) {
+        for (std::size_t index = 0; index < block_ops.size(); ++index) {
+          expect(block_jit.step().ok, std::string(label) + " JIT warmup executes");
+        }
+      }
+    }
+    expect(block_jit.state().pc == interpreter.state().pc,
+           std::string(label) + " native branch PC matches interpreter");
+    expect(block_jit.state().psr.value() == interpreter.state().psr.value(),
+           std::string(label) + " native branch flags match interpreter");
+    expect(block_jit.state().cycles == interpreter.state().cycles,
+           std::string(label) + " native branch cycles match interpreter");
+    if (block_jit.jit_supported()) {
+      expect(block_jit.jit_stats().block_runs >= 1u,
+             std::string(label) + " executes a native branch block");
+    }
+  };
+
+  run_case(7u, "taken conditional branch");
+  run_case(6u, "fallthrough conditional branch");
+}
+
+void test_x64_baseline_jit_memory_loads_match_interpreter() {
+  c33::Bus interpreter_bus;
+  c33::Bus block_bus;
+  const std::vector<std::uint16_t> block_ops = {
+      class1(0b10000, 2, 3),
+      class1(0b01100, 4, 5),
+      class1(0b00000, 6, 7),
+      class1(0b00001, 8, 9),
+      class2(0b0100, 10, 2),
+      class0_jump(0b01111, 8),
+  };
+  auto interpreter = cpu_for(rom_with_words(block_ops), interpreter_bus);
+  auto block_jit = cpu_for(rom_with_words(block_ops), block_bus);
+  block_jit.set_jit_enabled(true);
+
+  const auto seed_memory = [](c33::Bus &bus) {
+    bus.write32(0x100u, 0x89abcdefu);
+    bus.write16(0x120u, 0x8001u);
+    bus.write8(0x130u, 0x80u);
+    bus.write8(0x140u, 0x81u);
+    bus.write32(0x208u, 0x10203040u);
+  };
+  seed_memory(interpreter_bus);
+  seed_memory(block_bus);
+  const auto entry = interpreter.state().pc;
+  for (int iteration = 0; iteration < 16; ++iteration) {
+    const auto seed_registers = [entry](c33::Cpu &cpu) {
+      cpu.state().pc = entry;
+      cpu.state().r[3] = 0x100u;
+      cpu.state().r[5] = 0x120u;
+      cpu.state().r[7] = 0x130u;
+      cpu.state().r[9] = 0x140u;
+      cpu.state().sp = 0x200u;
+    };
+    seed_registers(interpreter);
+    seed_registers(block_jit);
+    for (std::size_t index = 0; index < block_ops.size(); ++index) {
+      expect(interpreter.step().ok, "memory JIT interpreter oracle executes");
+    }
+    const auto executed = block_jit.run_jit_block(static_cast<std::uint32_t>(block_ops.size()));
+    if (executed == 0u) {
+      for (std::size_t index = 0; index < block_ops.size(); ++index) {
+        expect(block_jit.step().ok, "memory JIT warmup fallback executes");
+      }
+    }
+  }
+
+  expect(block_jit.state().r == interpreter.state().r, "memory JIT registers match interpreter");
+  expect(block_jit.state().psr.value() == interpreter.state().psr.value(),
+         "memory JIT PSR matches interpreter");
+  expect(block_jit.state().cycles == interpreter.state().cycles,
+         "memory JIT cycles match interpreter");
+  expect(block_jit.state().r[4] == 0x8001u, "memory JIT zero-extends halfword loads");
+  expect(block_jit.state().r[6] == 0xffffff80u && block_jit.state().r[8] == 0xffffff81u,
+         "memory JIT sign-extends byte loads");
+  expect(block_jit.state().r[9] == 0x141u, "memory JIT applies postincrement after loading");
+  if (block_jit.jit_supported()) {
+    expect(block_jit.jit_stats().block_runs >= 1u, "memory JIT executes a native block");
+    block_jit.state().pc = entry;
+    block_jit.state().r[3] = 0x101u;
+    const auto cycles_before = block_jit.state().cycles;
+    expect(block_jit.run_jit_block(static_cast<std::uint32_t>(block_ops.size())) == 0u,
+           "memory JIT exits before a dynamically misaligned word load");
+    expect(block_jit.state().pc == entry && block_jit.state().cycles == cycles_before,
+           "memory JIT misalignment bailout leaves the faulting instruction to the interpreter");
+  }
+}
+
+void test_jit_code_page_generation_tracks_watched_writes() {
+  c33::Bus bus;
+  bus.set_sdram_size(0x3000u);
+  const auto first = c33::Bus::kExternalSdramBase + 0x100u;
+  const auto second_page = c33::Bus::kExternalSdramBase + 0x1100u;
+  expect(bus.executable_page_generation(first) == 0u, "unwritten code page starts at generation zero");
+  bus.write8(first, 0x11u);
+  expect(bus.executable_page_generation(first) == 0u, "unwatched data write does not tax JIT generations");
+  bus.watch_executable_page(first);
+  bus.write32(first, 0x12345678u);
+  expect(bus.executable_page_generation(first) == 1u, "watched code page write increments generation");
+  expect(bus.executable_page_generation(second_page) == 0u, "other code page generation remains stable");
+}
+
 } // namespace
 
 int main() {
@@ -3394,6 +3712,7 @@ int main() {
   test_gui_timer2_compare_b_request();
   test_sleep_wakeup_does_not_advance_internal_timers();
   test_clock_timer_calendar_registers_advance_from_firmware_seed();
+  test_clock_timer_alarm_interrupt_wakes_sleeping_cpu();
   test_timer_interrupt_wakes_halted_cpu();
   test_key_input_transition_interrupt_request();
   test_key_matrix_input_interrupt_request_is_immediate();
@@ -3444,10 +3763,17 @@ int main() {
   test_lcdc_frame_idma_channel43_transfer();
   test_minimal_bus_arbiter_register_window();
   test_vs1003_device_dreq_and_mp3_header_state();
+  test_vs1003_mp3_decode_time_follows_complete_frames();
+  test_vs1003_id3_and_mp3_bitrate_metadata();
   test_vs1003_sdi_test_commands_are_control_not_audio();
   test_vs1003_wav_header_state_stream_end_and_flow_control();
   test_vs1003_wram_and_additional_stream_identification();
   test_vs1003_bus_bridge_sci_sdi_and_dreq();
+  test_9288t_mp3_duration_field_uses_parsed_frames();
+  test_x64_baseline_jit_matches_interpreter();
+  test_x64_baseline_jit_conditional_branch_matches_interpreter();
+  test_x64_baseline_jit_memory_loads_match_interpreter();
+  test_jit_code_page_generation_tracks_watched_writes();
   test_basic_disasm_labels_traceable_opcodes();
   std::cout << "PASS\n";
   return 0;

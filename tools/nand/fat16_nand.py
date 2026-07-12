@@ -38,6 +38,107 @@ class FatError(RuntimeError):
     pass
 
 
+MP3_MAX_ID3_BYTES = 16 * 1024 * 1024
+MP3_FRAME_SEARCH_BYTES = 256 * 1024
+
+
+def _mp3_synchsafe_size(raw: bytes) -> int:
+    if len(raw) != 4 or any(value & 0x80 for value in raw):
+        raise FatError("MP3 has an invalid ID3 synchsafe size")
+    return (raw[0] << 21) | (raw[1] << 14) | (raw[2] << 7) | raw[3]
+
+
+def _mp3_frame_size(header: bytes) -> tuple[int, int, int] | None:
+    if len(header) < 4 or header[0] != 0xFF or (header[1] & 0xE0) != 0xE0:
+        return None
+    version_bits = (header[1] >> 3) & 0x03
+    layer_bits = (header[1] >> 1) & 0x03
+    bitrate_index = (header[2] >> 4) & 0x0F
+    sample_index = (header[2] >> 2) & 0x03
+    if version_bits == 1 or layer_bits == 0 or bitrate_index in (0, 15) or sample_index == 3:
+        return None
+
+    version = 1 if version_bits == 3 else (2 if version_bits == 2 else 25)
+    layer = 4 - layer_bits
+    if version == 1:
+        bitrate_tables = {
+            1: (0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448),
+            2: (0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384),
+            3: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),
+        }
+        sample_rates = (44100, 48000, 32000)
+    else:
+        bitrate_tables = {
+            1: (0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256),
+            2: (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160),
+            3: (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160),
+        }
+        divisor = 2 if version == 2 else 4
+        sample_rates = tuple(value // divisor for value in (44100, 48000, 32000))
+
+    bitrate_kbps = bitrate_tables[layer][bitrate_index]
+    sample_rate = sample_rates[sample_index]
+    padding = (header[2] >> 1) & 1
+    if layer == 1:
+        frame_size = ((12 * bitrate_kbps * 1000) // sample_rate + padding) * 4
+    else:
+        coefficient = 144 if version == 1 or layer == 2 else 72
+        frame_size = (coefficient * bitrate_kbps * 1000) // sample_rate + padding
+    if frame_size < 4:
+        return None
+    return frame_size, bitrate_kbps, sample_rate
+
+
+def inspect_mp3_payload(payload: bytes | bytearray) -> dict[str, int]:
+    """Reject malformed MP3s before the vintage firmware is allowed to scan them."""
+    data = bytes(payload)
+    if len(data) < 8:
+        raise FatError("MP3 is empty or too short")
+
+    audio_start = 0
+    id3_bytes = 0
+    if data.startswith(b"ID3"):
+        if len(data) < 10 or data[3] not in (2, 3, 4) or data[4] == 0xFF:
+            raise FatError("MP3 has an unsupported or truncated ID3 header")
+        id3_bytes = _mp3_synchsafe_size(data[6:10])
+        if id3_bytes > MP3_MAX_ID3_BYTES:
+            raise FatError(f"MP3 ID3 tag is too large for the 9288T firmware ({id3_bytes} bytes)")
+        footer_bytes = 10 if data[3] == 4 and (data[5] & 0x10) else 0
+        audio_start = 10 + id3_bytes + footer_bytes
+        if audio_start > len(data):
+            raise FatError("MP3 ID3 tag extends beyond the uploaded file")
+
+    search_end = min(len(data) - 3, audio_start + MP3_FRAME_SEARCH_BYTES)
+    first_frame = -1
+    first_info = None
+    for position in range(audio_start, search_end):
+        info = _mp3_frame_size(data[position:position + 4])
+        if info is None:
+            continue
+        frame_size, _, _ = info
+        next_position = position + frame_size
+        if next_position > len(data):
+            continue
+        next_info = _mp3_frame_size(data[next_position:next_position + 4])
+        # Require two consecutive frames.  This avoids treating random data or
+        # artwork bytes containing 0xFFE as audio and feeding it to the OS.
+        if next_info is not None and next_position + next_info[0] <= len(data):
+            first_frame = position
+            first_info = info
+            break
+    if first_frame < 0 or first_info is None:
+        raise FatError("file does not contain two complete consecutive MP3 frames")
+
+    return {
+        "bytes": len(data),
+        "id3Bytes": id3_bytes,
+        "firstFrameOffset": first_frame,
+        "firstFrameBytes": first_info[0],
+        "bitrateKbps": first_info[1],
+        "sampleRateHz": first_info[2],
+    }
+
+
 def even_parity(value: int) -> bool:
     return (value.bit_count() & 1) == 0
 
@@ -534,7 +635,12 @@ class Fat16Volume:
 
     @staticmethod
     def make_lfn_entries(name: str, short_raw: bytes) -> list[bytes]:
-        if name.casefold() == Fat16Volume.render_short_name(short_raw).casefold():
+        # A short directory entry stores its 8.3 spelling in upper case.  Do
+        # not discard an LFN merely because the spelling is equal when folded:
+        # doing so silently changed `config.ini` into `CONFIG.INI`.  Several
+        # 9288T applications preserve and compare the long-name spelling, so
+        # the exact user-supplied case must remain available in the directory.
+        if name == Fat16Volume.render_short_name(short_raw):
             return []
         encoded = name.encode("utf-16le") + b"\x00\x00"
         units = list(struct.unpack(f"<{len(encoded) // 2}H", encoded))
@@ -559,13 +665,13 @@ class Fat16Volume:
         return entries
 
     @staticmethod
-    def make_short_entry(short_raw: bytes, first_cluster: int, size: int) -> bytes:
+    def make_short_entry(short_raw: bytes, first_cluster: int, size: int, attr: int = 0x20) -> bytes:
         now = dt.datetime.now()
         dos_date = ((max(1980, min(2107, now.year)) - 1980) << 9) | (now.month << 5) | now.day
         dos_time = (now.hour << 11) | (now.minute << 5) | (now.second // 2)
         entry = bytearray(32)
         entry[:11] = short_raw
-        entry[11] = 0x20
+        entry[11] = attr & 0xFF
         struct.pack_into("<H", entry, 14, dos_time)
         struct.pack_into("<H", entry, 16, dos_date)
         struct.pack_into("<H", entry, 22, dos_time)
@@ -574,13 +680,31 @@ class Fat16Volume:
         struct.pack_into("<I", entry, 28, size)
         return bytes(entry)
 
-    def put_file(self, source: Path, destination: str) -> dict[str, object]:
-        data = source.read_bytes()
+    def insert_record(
+        self,
+        directory: DirectoryBuffer,
+        name: str,
+        first_cluster: int,
+        size: int,
+        attr: int,
+    ) -> str:
+        short_raw = self.make_short_name(name, directory)
+        entries = self.make_lfn_entries(name, short_raw)
+        entries.append(self.make_short_entry(short_raw, first_cluster, size, attr=attr))
+        slot = directory.free_slots(len(entries))
+        for entry in entries:
+            directory.data[slot * 32 : slot * 32 + 32] = entry
+            slot += 1
+        return self.render_short_name(short_raw)
+
+    def put_bytes(self, data: bytes | bytearray, destination: str) -> dict[str, object]:
+        data = bytes(data)
         parts = self.split_path(destination)
         if not parts:
             raise FatError("destination filename is required")
         directory = self.resolve_directory("/".join(parts[:-1]))
         name = parts[-1]
+        mp3_info = inspect_mp3_payload(data) if name.casefold().endswith(".mp3") else None
         existing = self.matching_record(directory, name)
         replaced_clusters = 0
         if existing is not None:
@@ -595,34 +719,196 @@ class Fat16Volume:
         for cluster in clusters:
             self.write_cluster(cluster, data[position : position + self.cluster_size])
             position += self.cluster_size
-        short_raw = self.make_short_name(name, directory)
-        entries = self.make_lfn_entries(name, short_raw)
-        entries.append(self.make_short_entry(short_raw, clusters[0] if clusters else 0, len(data)))
-        slot = directory.free_slots(len(entries))
-        for entry in entries:
-            directory.data[slot * 32 : slot * 32 + 32] = entry
-            slot += 1
+        short_name = self.insert_record(
+            directory,
+            name,
+            clusters[0] if clusters else 0,
+            len(data),
+            0x20,
+        )
         directory.flush()
         persistence = self.commit()
-        return {
+        result = {
             "destination": destination,
-            "shortName": self.render_short_name(short_raw),
+            "shortName": short_name,
             "bytes": len(data),
             "clusters": len(clusters),
             "replacedClusters": replaced_clusters,
             **persistence,
         }
+        if mp3_info is not None:
+            result["mp3"] = mp3_info
+        return result
 
-    def remove(self, path: str) -> dict[str, object]:
+    def put_file(self, source: Path, destination: str) -> dict[str, object]:
+        return self.put_bytes(source.read_bytes(), destination)
+
+    def create_directory(self, path: str) -> dict[str, object]:
+        parts = self.split_path(path)
+        if not parts:
+            raise FatError("directory name is required")
+        parent = self.resolve_directory("/".join(parts[:-1]))
+        name = parts[-1]
+        if name in (".", ".."):
+            raise FatError("reserved directory name")
+        if self.matching_record(parent, name) is not None:
+            raise FatError(f"path already exists: {path}")
+        cluster = self.allocate_clusters(1)[0]
+        parent_cluster = parent.clusters[0] if not parent.root and parent.clusters else 0
+        contents = bytearray(self.cluster_size)
+        contents[:32] = self.make_short_entry(b".          ", cluster, 0, attr=0x10)
+        contents[32:64] = self.make_short_entry(b"..         ", parent_cluster, 0, attr=0x10)
+        self.write_cluster(cluster, contents)
+        short_name = self.insert_record(parent, name, cluster, 0, 0x10)
+        parent.flush()
+        persistence = self.commit()
+        return {
+            "path": path,
+            "shortName": short_name,
+            "cluster": cluster,
+            **persistence,
+        }
+
+    def rename(self, path: str, new_name: str) -> dict[str, object]:
+        if not new_name or new_name in (".", "..") or any(ch in new_name for ch in "/\\"):
+            raise FatError("new name must be one path component")
         directory, record = self.resolve_record(path)
-        if record.is_dir:
-            raise FatError("directory removal is not supported")
-        freed = self.free_chain(record.cluster)
+        mp3_info = (
+            inspect_mp3_payload(self.read_file(path))
+            if not record.is_dir and new_name.casefold().endswith(".mp3")
+            else None
+        )
+        collision = self.matching_record(directory, new_name)
+        if collision is not None and collision.start_slot != record.start_slot:
+            raise FatError(f"path already exists: {new_name}")
+        for slot in range(record.start_slot, record.end_slot + 1):
+            directory.data[slot * 32] = 0xE5
+        short_name = self.insert_record(
+            directory,
+            new_name,
+            record.cluster,
+            record.size,
+            record.attr,
+        )
+        directory.flush()
+        persistence = self.commit()
+        parts = self.split_path(path)
+        destination = "/" + "/".join([*parts[:-1], new_name])
+        result = {
+            "path": path,
+            "destination": destination,
+            "shortName": short_name,
+            **persistence,
+        }
+        if mp3_info is not None:
+            result["mp3"] = mp3_info
+        return result
+
+    def move(self, path: str, destination: str) -> dict[str, object]:
+        source_parts = self.split_path(path)
+        destination_parts = self.split_path(destination)
+        if not source_parts or not destination_parts:
+            raise FatError("source and destination paths are required")
+        if destination_parts[-1] in (".", ".."):
+            raise FatError("reserved destination name")
+        source_key = "/".join(source_parts).casefold()
+        destination_key = "/".join(destination_parts).casefold()
+        if destination_key == source_key:
+            return {"path": path, "destination": destination, "unchanged": True, **self.commit()}
+
+        source_parent_key = "/".join(source_parts[:-1]).casefold()
+        destination_parent_key = "/".join(destination_parts[:-1]).casefold()
+        source_directory, record = self.resolve_record(path)
+        mp3_info = (
+            inspect_mp3_payload(self.read_file(path))
+            if not record.is_dir and destination_parts[-1].casefold().endswith(".mp3")
+            else None
+        )
+        if record.is_dir and destination_key.startswith(source_key + "/"):
+            raise FatError("cannot move a directory inside itself")
+
+        destination_directory = (
+            source_directory
+            if source_parent_key == destination_parent_key
+            else self.resolve_directory("/".join(destination_parts[:-1]))
+        )
+        collision = self.matching_record(destination_directory, destination_parts[-1])
+        if collision is not None:
+            raise FatError(f"destination already exists: {destination}")
+
+        short_name = self.insert_record(
+            destination_directory,
+            destination_parts[-1],
+            record.cluster,
+            record.size,
+            record.attr,
+        )
+        for slot in range(record.start_slot, record.end_slot + 1):
+            source_directory.data[slot * 32] = 0xE5
+
+        if destination_directory is source_directory:
+            source_directory.flush()
+        else:
+            destination_directory.flush()
+            source_directory.flush()
+
+        if record.is_dir and record.cluster >= 2 and source_parent_key != destination_parent_key:
+            moved_directory = self.cluster_directory(record.cluster)
+            parent_cluster = (
+                destination_directory.clusters[0]
+                if not destination_directory.root and destination_directory.clusters
+                else 0
+            )
+            parent_record = self.matching_record(moved_directory, "..")
+            if parent_record is None:
+                raise FatError("moved directory has no parent entry")
+            struct.pack_into("<H", moved_directory.data, parent_record.end_slot * 32 + 26, parent_cluster)
+            moved_directory.flush()
+
+        persistence = self.commit()
+        result = {
+            "path": path,
+            "destination": destination,
+            "shortName": short_name,
+            "directory": record.is_dir,
+            **persistence,
+        }
+        if mp3_info is not None:
+            result["mp3"] = mp3_info
+        return result
+
+    def _free_record(self, record: DirRecord, recursive: bool) -> dict[str, int]:
+        if not record.is_dir:
+            clusters = self.free_chain(record.cluster)
+            return {"files": 1, "directories": 0, "clusters": clusters, "bytes": record.size}
+        directory = self.cluster_directory(record.cluster)
+        children = [child for child in directory.records() if child.name not in (".", "..")]
+        if children and not recursive:
+            raise FatError("directory is not empty; recursive removal is required")
+        totals = {"files": 0, "directories": 1, "clusters": 0, "bytes": 0}
+        for child in children:
+            child_totals = self._free_record(child, recursive=True)
+            for key in totals:
+                totals[key] += child_totals[key]
+        totals["clusters"] += self.free_chain(record.cluster)
+        return totals
+
+    def remove(self, path: str, recursive: bool = False) -> dict[str, object]:
+        directory, record = self.resolve_record(path)
+        totals = self._free_record(record, recursive=recursive)
         for slot in range(record.start_slot, record.end_slot + 1):
             directory.data[slot * 32] = 0xE5
         directory.flush()
         persistence = self.commit()
-        return {"path": path, "bytes": record.size, "freedClusters": freed, **persistence}
+        return {
+            "path": path,
+            "recursive": bool(recursive),
+            "files": totals["files"],
+            "directories": totals["directories"],
+            "bytes": totals["bytes"],
+            "freedClusters": totals["clusters"],
+            **persistence,
+        }
 
     def commit(self) -> dict[str, int]:
         if self.fat_dirty:
@@ -669,8 +955,17 @@ def main() -> int:
     put_parser = subparsers.add_parser("put")
     put_parser.add_argument("source", type=Path)
     put_parser.add_argument("destination", nargs="?")
+    mkdir_parser = subparsers.add_parser("mkdir")
+    mkdir_parser.add_argument("path")
+    rename_parser = subparsers.add_parser("rename")
+    rename_parser.add_argument("path")
+    rename_parser.add_argument("name")
+    move_parser = subparsers.add_parser("move")
+    move_parser.add_argument("path")
+    move_parser.add_argument("destination")
     remove_parser = subparsers.add_parser("remove")
     remove_parser.add_argument("path")
+    remove_parser.add_argument("--recursive", action="store_true")
     args = parser.parse_args()
 
     try:
@@ -688,8 +983,14 @@ def main() -> int:
         elif args.command == "put":
             destination = args.destination or f"/MP3/{args.source.name}"
             print(volume.put_file(args.source, destination))
+        elif args.command == "mkdir":
+            print(volume.create_directory(args.path))
+        elif args.command == "rename":
+            print(volume.rename(args.path, args.name))
+        elif args.command == "move":
+            print(volume.move(args.path, args.destination))
         elif args.command == "remove":
-            print(volume.remove(args.path))
+            print(volume.remove(args.path, recursive=args.recursive))
         return 0
     except (FatError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
