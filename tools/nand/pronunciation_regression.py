@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end regression for the 9288T Longman `S` pronunciation path.
+"""End-to-end regression for a complete long-word pronunciation path.
 
 Run the interactive preview server with browser VS1003 audio enabled, then run:
 
@@ -26,11 +26,27 @@ from pathlib import Path
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8766"
 DEFAULT_REPORT = Path(__file__).resolve().parent / "stage" / "pronunciation_regression_report.json"
-DEFAULT_WAV = Path(__file__).resolve().parent / "stage" / "pronunciation_regression_S.wav"
+DEFAULT_WORD = "international"
+DEFAULT_WAV = Path(__file__).resolve().parent / "stage" / "pronunciation_regression_international.wav"
+
+LETTER_MATRIX = {
+    "Q": "1:1", "W": "2:1", "E": "3:1", "R": "4:1", "T": "5:1", "Y": "6:1", "U": "7:1",
+    "I": "4:6", "O": "5:6", "P": "6:6",
+    "A": "2:2", "S": "3:2", "D": "4:2", "F": "5:2", "G": "6:2", "H": "7:2",
+    "J": "0:5", "K": "1:5", "L": "2:5",
+    "Z": "3:3", "X": "4:3", "C": "5:3", "V": "6:3", "B": "7:3",
+    "N": "4:5", "M": "5:5",
+}
 
 
 class CheckFailure(RuntimeError):
     pass
+
+
+# The preview may keep the emulator alive between regression invocations.
+# Start from a process-unique monotonic id so a fresh test cannot reuse the
+# last scan-confirmed pulse id and have a legitimate key edge discarded.
+key_sequence = time.time_ns() // 1000
 
 
 def url(base_url, path):
@@ -48,20 +64,161 @@ def read_json(base_url, path="/metrics"):
 
 
 def post(base_url, path, body=b"", timeout=10.0):
-    request = urllib.request.Request(url(base_url, path), data=body, method="POST")
+    request = urllib.request.Request(
+        url(base_url, path),
+        data=body,
+        method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"},
+    )
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
 def press_key(base_url, matrix, hold=0.22, settle=0.5):
-    result = post(base_url, "/input", matrix.encode("ascii"), timeout=5.0)
+    global key_sequence
+    if not re.fullmatch(r"[0-7]:[0-7]", str(matrix or "")):
+        raise CheckFailure(f"invalid key matrix {matrix!r}")
+    # Use the browser's scan-confirmed pulse path.  The emulator retains this
+    # edge until the requested row has actually been sampled, so a key used to
+    # wake a HALTed dictionary task is not silently lost before its next scan.
+    row, column = str(matrix).split(":", 1)
+    key_sequence += 1
+    hold_ms = max(35, min(4000, int(max(hold, 0.035) * 1000)))
+    token = f"key:{key_sequence}:{row}:{column}:{hold_ms}"
+    result = post(base_url, "/input", token.encode("ascii"), timeout=5.0)
     if not result.get("ok") or not result.get("stdin"):
-        raise CheckFailure(f"key {matrix} was not delivered: {result}")
-    time.sleep(hold)
+        raise CheckFailure(f"key {matrix} press was not delivered: {result}")
+    time.sleep(max(0.08, hold))
     release = post(base_url, "/input", b"", timeout=5.0)
     if not release.get("ok") or not release.get("stdin"):
         raise CheckFailure(f"key {matrix} release was not delivered: {release}")
     time.sleep(settle)
+
+
+def rgb_frame(base_url):
+    frame = read_bytes(base_url, "/frame.rgb")
+    if len(frame) != 240 * 160 * 3:
+        raise CheckFailure(f"unexpected LCD RGB size: {len(frame)}")
+    return frame
+
+
+def looks_like_dictionary_index_list(frame):
+    gray = 0
+    total = 0
+    for y in range(38, 46):
+        for x in range(240):
+            offset = (y * 240 + x) * 3
+            lum = sum(frame[offset:offset + 3]) // 3
+            total += 1
+            gray += 80 <= lum <= 190
+    return total > 0 and gray / total > 0.85
+
+
+def meaningful_dictionary_frame_change(before, after):
+    changed = 0
+    top_x = []
+    body_changed = 0
+    for offset in range(0, min(len(before), len(after)), 3):
+        if before[offset:offset + 3] != after[offset:offset + 3]:
+            changed += 1
+            pixel = offset // 3
+            x = pixel % 240
+            y = pixel // 240
+            if 17 <= y <= 34 and x < 196:
+                top_x.append(x)
+            else:
+                body_changed += 1
+    # Cursor blinking changes only a two-pixel-wide vertical strip (~30 px).
+    # A glyph can be as small as ~40 changed pixels when the indexed results
+    # remain identical, but spans a wider horizontal range than that cursor.
+    top_glyph_changed = len(top_x) >= 20 and max(top_x) - min(top_x) >= 4 if top_x else False
+    return body_changed >= 50 or top_glyph_changed or changed >= 120
+
+
+def dictionary_input_cursor_x(frame):
+    columns = []
+    for x in range(39, 194):
+        black = 0
+        for y in range(17, 34):
+            offset = (y * 240 + x) * 3
+            black += sum(frame[offset:offset + 3]) // 3 < 32
+        if black >= 10:
+            columns.append(x)
+    # The caret is the rightmost two-column full-height stroke.  Some glyphs
+    # also contain adjacent tall columns, so choosing the first pair can pin
+    # the detector to an old letter and cause the test itself to type retries.
+    for index in range(len(columns) - 1, 0, -1):
+        if columns[index] == columns[index - 1] + 1:
+            return columns[index - 1]
+    return None
+
+
+def wait_for_dictionary_input_cursor(base_url, timeout=8.0):
+    return wait_until(
+        "visible Longman input cursor",
+        lambda: dictionary_input_cursor_x(rgb_frame(base_url)),
+        timeout=timeout,
+        delay=0.04,
+    )
+
+
+def wait_for_cursor_off_frame(base_url, timeout=4.0):
+    def cursor_off():
+        frame = rgb_frame(base_url)
+        return frame if dictionary_input_cursor_x(frame) is None else None
+
+    return wait_until("Longman cursor-off frame", cursor_off, timeout=timeout, delay=0.04)
+
+
+def dictionary_input_text_delta(before, after):
+    changed_x = []
+    # Exclude the bottom cursor underline (y=30..32); during its horizontal-only
+    # blink phase it can look like a second newly typed glyph.
+    for y in range(18, 30):
+        for x in range(40, 194):
+            offset = (y * 240 + x) * 3
+            if before[offset:offset + 3] != after[offset:offset + 3]:
+                changed_x.append(x)
+    if not changed_x:
+        return {"pixels": 0, "xSpan": 0, "xMin": None, "xMax": None}
+    return {
+        "pixels": len(changed_x),
+        "xSpan": max(changed_x) - min(changed_x) + 1,
+        "xMin": min(changed_x),
+        "xMax": max(changed_x),
+    }
+
+
+def dictionary_glyph_ink(frame, character_index):
+    x0 = 40 + character_index * 8
+    if x0 + 8 > 194:
+        return 0
+    # Sample only the glyph interior.  The insertion caret draws horizontal
+    # strokes at y=18/30 and vertical edges during its on phase; the cursor-off
+    # frame plus this interior band excludes both without hiding small glyphs.
+    return sum(
+        sum(frame[(y * 240 + x) * 3:(y * 240 + x) * 3 + 3]) // 3 < 100
+        for y in range(19, 29)
+        for x in range(x0, x0 + 8)
+    )
+
+
+def wait_for_new_dictionary_glyph(base_url, character_index, timeout=6.0):
+    deadline = time.monotonic() + timeout
+    last = {"glyphInk": 0, "nextGlyphInk": 0}
+    while time.monotonic() < deadline:
+        frame = rgb_frame(base_url)
+        if dictionary_input_cursor_x(frame) is not None:
+            time.sleep(0.04)
+            continue
+        last = {
+            "glyphInk": dictionary_glyph_ink(frame, character_index),
+            "nextGlyphInk": dictionary_glyph_ink(frame, character_index + 1),
+        }
+        if last["glyphInk"] >= 6 or last["nextGlyphInk"] >= 6:
+            return last
+        time.sleep(0.06)
+    return last
 
 
 def wait_until(description, predicate, timeout=45.0, delay=0.2):
@@ -83,12 +240,18 @@ def wait_for_preview(base_url):
         metrics = read_json(base_url)
         raw = metrics.get("frame", {}).get("raw", {})
         clear = metrics.get("bootPromptAutoClear", {})
+        raw_bytes = int(raw.get("bytes") or 0)
+        raw_format = str(raw.get("format") or "")
+        frame_ready = (
+            (raw_format == "gray2" and raw_bytes == 240 * 160 // 4)
+            or raw_bytes == 240 * 160 * 3
+        )
         if (
             metrics.get("mode") == "interactive"
             and metrics.get("pid")
-            and int(raw.get("bytes") or 0) == 240 * 160 * 3
+            and frame_ready
             and int(raw.get("count") or 0) >= 120
-            and clear.get("cleared") is True
+            and (clear.get("enabled") is False or clear.get("cleared") is True)
         ):
             return metrics
         return None
@@ -188,29 +351,36 @@ def collect_wav_stream(base_url, sock, timeout=22.0):
 
     press_key(base_url, "3:6", hold=0.24, settle=0.0)
     started = time.monotonic()
-    last_data = started
     wav_generation = None
+    boundary_generation = None
     chunks = []
+    chunk_times = []
     while time.monotonic() - started < timeout:
         try:
             opcode, payload = read_websocket_frame(sock)
         except socket.timeout:
-            if chunks and time.monotonic() - last_data >= 4.0:
-                break
+            # A real dictionary lookup may pause between the first WAV sector
+            # and later NAND sectors.  Only the generation boundary is an
+            # authoritative end-of-stream marker; an arbitrary idle gap used
+            # to truncate long words at exactly the first 2 KiB.
             continue
         if opcode == 8:
             break
         if opcode != 2:
             continue
         generation, kind, data = parse_audio_message(payload)
+        if kind == 0 and chunks:
+            boundary_generation = generation
+            break
         if kind != 2:
             continue
         if wav_generation is None or generation != wav_generation:
             wav_generation = generation
             chunks = []
+            chunk_times = []
         chunks.append(data)
-        last_data = time.monotonic()
-    return wav_generation, chunks
+        chunk_times.append(time.monotonic())
+    return wav_generation, chunks, started, chunk_times, boundary_generation
 
 
 def metric_value(status, name, default=None):
@@ -299,34 +469,128 @@ def validate_signal(samples):
     }
 
 
-def run(base_url, wav_path):
+def run(base_url, wav_path, word):
+    word = word.strip().upper()
+    if len(word) < 8 or any(letter not in LETTER_MATRIX for letter in word):
+        raise CheckFailure("--word must contain at least eight English letters A-Z")
     reset = post(base_url, "/reset")
     if not reset.get("ok"):
         raise CheckFailure(f"preview reset failed: {reset}")
+    live_status = post(base_url, "/api/live-status", b"enabled=1")
+    if not live_status.get("ok"):
+        raise CheckFailure(f"live status could not be enabled: {live_status}")
     ready = wait_for_preview(base_url)
 
-    before_frame = hashlib.sha256(read_bytes(base_url, "/frame.rgb")).hexdigest()
-    press_key(base_url, "2:7", hold=0.24, settle=5.0)  # Longman
-    press_key(base_url, "3:2", hold=0.18, settle=0.8)  # S
+    before_frame = hashlib.sha256(rgb_frame(base_url)).hexdigest()
+    # A clean 9288T NAND legitimately resumes at the calendar/date screen.
+    # Follow the physical user flow back to the main menu before selecting
+    # Longman; the preview itself must never auto-dismiss or redirect startup.
+    # Early boot can still be finishing the saved application task after the
+    # first LCD frame appears, so retry the same real key sequence if needed.
+    launched = False
+    for launch_attempt in range(3):
+        press_key(base_url, "0:7", hold=0.24, settle=4.0)  # Start / main menu
+        press_key(base_url, "2:7", hold=0.24, settle=8.0)  # Longman
+        if looks_like_dictionary_index_list(rgb_frame(base_url)):
+            launched = True
+            break
+        # A persisted last-session state can reopen Longman's landing page.
+        # It can need one key to wake the saved task and a second to enter the
+        # selected dictionary, so retry Enter without bouncing back to Start.
+        for enter_attempt in range(3):
+            press_key(base_url, "5:4", hold=0.24, settle=4.0)
+            if looks_like_dictionary_index_list(rgb_frame(base_url)):
+                launched = True
+                break
+        if launched:
+            break
+    if not launched:
+        raise CheckFailure("timed out waiting for Longman index list after physical launch retries")
+    typed = ""
+    input_trace = []
+    for letter in word:
+        # Incremental Longman lookup performs NAND reads after each character.
+        # Wait for that firmware work to settle so the next matrix transition
+        # cannot be consumed while the dictionary task is still busy.
+        expected = typed + letter
+        for attempt in range(3):
+            wait_for_cursor_off_frame(base_url)
+            # Match the browser's scan-confirmed short pulse.  Longer holds can
+            # cross the firmware key-repeat window while the CPU runs ahead.
+            press_key(base_url, LETTER_MATRIX[letter], hold=0.035, settle=0.20)
+            observed = wait_for_new_dictionary_glyph(base_url, len(typed))
+            glyph_ink = observed["glyphInk"]
+            next_glyph_ink = observed["nextGlyphInk"]
+            input_trace.append({
+                "letter": letter,
+                "attempt": attempt + 1,
+                "glyphInk": glyph_ink,
+                "nextGlyphInk": next_glyph_ink,
+            })
+            if next_glyph_ink >= 6:
+                raise CheckFailure(
+                    f"firmware repeated {letter} during one key pulse; trace={input_trace}"
+                )
+            if glyph_ink >= 6:
+                break
+        else:
+            raise CheckFailure(
+                f"firmware did not accept {letter} after three key transitions; trace={input_trace}"
+            )
+        typed = expected
     query = read_json(base_url).get("audio", {}).get("query", {})
-    if query.get("buffer") != "S":
-        raise CheckFailure(f"preview query tracker did not receive S: {query}")
-    press_key(base_url, "5:4", hold=0.24, settle=7.0)  # Search/open result
-    definition_frame = hashlib.sha256(read_bytes(base_url, "/frame.rgb")).hexdigest()
+    result_source_frame = rgb_frame(base_url)
+    for attempt in range(3):
+        press_key(base_url, "5:4", hold=0.24, settle=7.0)  # Search/open result
+        definition_rgb = rgb_frame(base_url)
+        if meaningful_dictionary_frame_change(result_source_frame, definition_rgb):
+            break
+    else:
+        raise CheckFailure("firmware did not open the Longman definition after three Enter transitions")
+    definition_frame = hashlib.sha256(definition_rgb).hexdigest()
     if definition_frame == before_frame:
-        raise CheckFailure("Longman query did not change the LCD frame")
+        raise CheckFailure("Longman definition unexpectedly matches the pre-launch LCD frame")
 
     with connect_audio_websocket(base_url) as sock:
-        generation, chunks = collect_wav_stream(base_url, sock)
+        generation, chunks, speech_started, chunk_times, boundary_generation = collect_wav_stream(base_url, sock)
     if generation is None or not chunks:
         metrics = read_json(base_url)
         raise CheckFailure(
             "no WAV reached the browser audio websocket; "
             f"audio={metrics.get('audio', {})}"
         )
+    if boundary_generation is None or boundary_generation == generation:
+        raise CheckFailure(
+            f"WAV stream did not end with a new-generation boundary: "
+            f"audioGeneration={generation} boundary={boundary_generation}"
+        )
     raw = b"".join(chunks)
     wav, samples, wav_info = parse_pcm_wav(raw)
+    if wav_info["durationSeconds"] < 0.8:
+        raise CheckFailure(
+            f"long-word pronunciation is unexpectedly short: {wav_info['durationSeconds']:.3f}s"
+        )
     signal = validate_signal(samples)
+    chunk_gaps = [
+        (chunk_times[index] - chunk_times[index - 1]) * 1000.0
+        for index in range(1, len(chunk_times))
+    ]
+    timing = {
+        "firstChunkMs": round((chunk_times[0] - speech_started) * 1000.0, 3),
+        "activeCaptureMs": round((chunk_times[-1] - chunk_times[0]) * 1000.0, 3),
+        "averageChunkGapMs": round(sum(chunk_gaps) / len(chunk_gaps), 3) if chunk_gaps else 0.0,
+        "maxChunkGapMs": round(max(chunk_gaps), 3) if chunk_gaps else 0.0,
+        "gapsOver50Ms": sum(gap > 50.0 for gap in chunk_gaps),
+        "gapsOver100Ms": sum(gap > 100.0 for gap in chunk_gaps),
+        "chunks": [
+            {
+                "bytes": len(chunk),
+                "atMs": round((chunk_times[index] - chunk_times[0]) * 1000.0, 3),
+                "gapMs": round(chunk_gaps[index - 1], 3) if index else 0.0,
+            }
+            for index, chunk in enumerate(chunks)
+        ],
+    }
     wav_path.parent.mkdir(parents=True, exist_ok=True)
     wav_path.write_bytes(wav)
 
@@ -350,21 +614,27 @@ def run(base_url, wav_path):
         raise CheckFailure(f"browser audio websocket skipped chunks: {ws}")
     if int(playback.get("placeholderSuppressCount") or 0) != 0:
         raise CheckFailure(f"server classified the stream as placeholder audio: {playback}")
-    if playback.get("lastRequestQuery") != "S":
-        raise CheckFailure(f"speech request is not associated with S: {playback}")
+    # Query tracking is only a web diagnostic and cannot know whether a key
+    # used to wake the firmware was accepted.  LCD transitions above are the
+    # authoritative input check; do not turn tracker retries into a false test
+    # failure for legitimate doubled letters such as INTERNATIONAL's "N".
 
     return {
         "ok": True,
-        "scenario": "Longman -> S -> Enter -> Speech",
+        "scenario": f"Longman -> {word} -> Enter -> Speech",
+        "word": word,
         "pid": metrics.get("pid"),
         "emulator": metrics.get("emulator"),
         "nand": metrics.get("nand"),
         "readyFrameCount": ready.get("frame", {}).get("raw", {}).get("count"),
         "query": audio.get("query"),
+        "inputTrace": input_trace,
         "audioGeneration": generation,
+        "audioEndBoundaryGeneration": boundary_generation,
         "audioChunks": len(chunks),
         "audioBytes": len(raw),
         "audioSha256": hashlib.sha256(raw).hexdigest(),
+        "timing": timing,
         "wav": {**wav_info, "path": str(wav_path.resolve())},
         "signal": signal,
         "vs1003": {
@@ -384,9 +654,10 @@ def main():
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT)
     parser.add_argument("--wav", type=Path, default=DEFAULT_WAV)
+    parser.add_argument("--word", default=DEFAULT_WORD)
     args = parser.parse_args()
     try:
-        report = run(args.base_url, args.wav)
+        report = run(args.base_url, args.wav, args.word)
     except Exception as exc:
         report = {"ok": False, "error": str(exc), "type": type(exc).__name__}
     args.report.parent.mkdir(parents=True, exist_ok=True)

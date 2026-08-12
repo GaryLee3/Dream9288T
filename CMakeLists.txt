@@ -6,6 +6,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(MSVC)
+  # Ship self-contained Windows executables.  The native application must not
+  # depend on a separately installed Visual C++ redistributable.
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 add_library(c33emu_core
   src/c33/bus.cpp
   src/c33/cpu.cpp
@@ -21,6 +27,24 @@ add_executable(c33emu
   src/cli/main.cpp
 )
 target_link_libraries(c33emu PRIVATE c33emu_core)
+
+if(WIN32)
+  add_executable(Dream9288T WIN32
+    src/win32/main.cpp
+  )
+  target_compile_definitions(Dream9288T PRIVATE UNICODE _UNICODE)
+  if(MSVC)
+    target_compile_options(Dream9288T PRIVATE /utf-8)
+  endif()
+  target_link_libraries(Dream9288T PRIVATE
+    comctl32
+    comdlg32
+    ole32
+    shell32
+    winmm
+    msimg32
+  )
+endif()
 
 enable_testing()
 

@@ -38,6 +38,24 @@ except ImportError:
     winsound = None
 
 
+# Frame ingestion and WebSocket forwarding share the interpreter with HTTP,
+# FAT16 and input handlers. A short switch interval keeps those auxiliary
+# requests from monopolizing the GIL while the emulator's small stdout pipe is
+# waiting to be drained.
+sys.setswitchinterval(0.001)
+
+
+def set_current_thread_priority(priority):
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.SetThreadPriority(kernel32.GetCurrentThread(), int(priority))
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 PORT = int(os.environ.get("DREAM9288T_PREVIEW_PORT", "8765"))
 HOST = "127.0.0.1"
 MODE = os.environ.get("DREAM9288T_PREVIEW_MODE", "interactive").strip().lower()
@@ -56,15 +74,19 @@ BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)).res
 RUNTIME_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent.parent
 SCRIPT_DIR = BUNDLE_DIR if FROZEN else Path(__file__).resolve().parent
 REPO_ROOT = RUNTIME_DIR
-SOURCE_STAGE_DIR = (RUNTIME_DIR / "data") if FROZEN else (SCRIPT_DIR / "stage")
-APP_DATA_ROOT = Path(os.environ.get(
-    "LOCALAPPDATA",
-    str(Path.home() / "AppData" / "Local"),
-)) / "Dream9288T"
+SOURCE_STAGE_DIR = (BUNDLE_DIR / "data") if FROZEN else (SCRIPT_DIR / "stage")
+if os.name == "nt":
+    APP_DATA_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))) / "Dream9288T"
+elif sys.platform == "darwin":
+    APP_DATA_ROOT = Path.home() / "Library" / "Application Support" / "Dream9288T"
+else:
+    APP_DATA_ROOT = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "Dream9288T"
 DEFAULT_STAGE_DIR = (APP_DATA_ROOT / "data") if FROZEN else (SCRIPT_DIR / "stage_runtime")
 STAGE_DIR = Path(os.environ.get("DREAM9288T_PREVIEW_STAGE_DIR", str(DEFAULT_STAGE_DIR))).resolve()
 EMULATOR_CANDIDATES = [
+    BUNDLE_DIR / ("c33emu.exe" if os.name == "nt" else "c33emu"),
     RUNTIME_DIR / "c33emu.exe",
+    RUNTIME_DIR / "c33emu",
     REPO_ROOT / "build-zig" / "c33emu.exe",
     REPO_ROOT / "build-run" / "c33emu.exe",
     REPO_ROOT / "build-codex" / "Release" / "c33emu.exe",
@@ -124,6 +146,9 @@ NAND_READ_ONLY = (
 RESET_RUNTIME_NAND = (
     os.environ.get("DREAM9288T_RESET_RUNTIME_NAND", "0").strip().lower() in TRUE_ENV_VALUES
 )
+SUPPRESS_9288T_BOOT_DIALOGS = (
+    os.environ.get("DREAM9288T_SUPPRESS_9288T_BOOT_DIALOGS", "0").strip().lower() in TRUE_ENV_VALUES
+)
 NAND_RUNTIME_REUSED = False
 NAND_RUNTIME_RESET_REASON = ""
 
@@ -173,7 +198,11 @@ DEFAULT_FULL_NAND_WAIT_SKIP_KINDS = ",".join([
     "div1",
     "odd-word-table-scan",
     "fixed-source-byte-copy",
-    "byte-copy",
+    # Generic byte-copy changes interrupt boundaries inside the 9288T task
+    # loader. That can corrupt large application code/bitmap transfers (for
+    # example 伏魔记), while saving only a negligible number of host steps.
+    # The fixed-source and framed-port variants below are address-specific and
+    # remain safe to accelerate.
     "framed-port-byte-copy",
     "poll",
     "memory-countdown",
@@ -210,6 +239,12 @@ EXTRA_WATCH_MEM = [
 PREVIEW_TRACE_TAIL = parse_env_int("DREAM9288T_PREVIEW_TRACE_TAIL")
 PREVIEW_DEBUG_OUTPUT = (
     os.environ.get("DREAM9288T_PREVIEW_DEBUG_OUTPUT", "").strip().lower() in TRUE_ENV_VALUES
+)
+# Keep the firmware's 4bpp/8bpp LUT output intact. The compact 2bpp stream is
+# still available as a compatibility fallback, but it visibly posterizes the
+# 16-level grayscale used by third-party applications.
+RAW_RGB_FRAME_ENABLED = (
+    os.environ.get("DREAM9288T_RAW_RGB_FRAMES", "1").strip().lower() in TRUE_ENV_VALUES
 )
 PREVIEW_NAND_TRACE_LOG = os.environ.get("DREAM9288T_NAND_TRACE_LOG", "").strip()
 JIT_ENABLED = os.environ.get("DREAM9288T_JIT", "1").strip().lower() not in FALSE_ENV_VALUES
@@ -407,6 +442,9 @@ process = None
 process_lock = threading.Lock()
 app_window_process = None
 app_mutex_handle = None
+app_lock_file = None
+active_httpd = None
+FILES_ONLY = False
 fat16_lock = threading.Lock()
 trash_index_lock = threading.Lock()
 TRASH_DIRECTORY = "/回收站"
@@ -893,6 +931,9 @@ def browser_audio_payloads_to_publish(generation, kind, payload):
     global audio_browser_filter_buffer
     if payload_is_small_all_zero_audio_control(payload):
         record_audio_control_chunk_suppressed(generation, kind, len(payload))
+        if kind == 0:
+            reset_audio_browser_filter()
+            return [(generation, kind, payload)]
         return []
     if not FILTER_PLACEHOLDER_VS1003_WAV:
         return [(generation, kind, payload)]
@@ -980,19 +1021,23 @@ KEY_MATRIX_DICTIONARY_LAUNCHERS = {
 
 
 def current_frame_looks_like_dictionary_input():
-    with raw_frame_condition:
-        width = int(raw_frame_cache.get("width") or 0)
-        height = int(raw_frame_cache.get("height") or 0)
-        data = bytes(raw_frame_cache.get("data") or b"")
+    frame = raw_frame_snapshot()
+    width = int((frame or {}).get("width") or 0)
+    height = int((frame or {}).get("height") or 0)
+    data = bytes((frame or {}).get("data") or b"")
     if width != 240 or height != 160 or len(data) < width * height * 3:
         return False
 
     black = 0
     white = 0
     total = 0
-    for y in range(18, 42):
+    # The 2-bpp LCD preserves the firmware's two intermediate gray levels.
+    # Restrict this probe to the white edit field itself; the older, wider
+    # black/white heuristic included the gray title/index bars and therefore
+    # misclassified a valid input screen as the alphabet index screen.
+    for y in range(20, 36):
         row_offset = y * width * 3
-        for x in range(40, 240):
+        for x in range(40, 200):
             offset = row_offset + x * 3
             lum = (data[offset] + data[offset + 1] + data[offset + 2]) // 3
             total += 1
@@ -1002,14 +1047,14 @@ def current_frame_looks_like_dictionary_input():
                 white += 1
     if total == 0:
         return False
-    return black / total < 0.08 and white / total > 0.90
+    return black / total < 0.25 and white / total > 0.65
 
 
 def current_frame_looks_like_dictionary_index_list():
-    with raw_frame_condition:
-        width = int(raw_frame_cache.get("width") or 0)
-        height = int(raw_frame_cache.get("height") or 0)
-        data = bytes(raw_frame_cache.get("data") or b"")
+    frame = raw_frame_snapshot()
+    width = int((frame or {}).get("width") or 0)
+    height = int((frame or {}).get("height") or 0)
+    data = bytes((frame or {}).get("data") or b"")
     if width != 240 or height != 160 or len(data) < width * height * 3:
         return False
 
@@ -1054,28 +1099,27 @@ def update_query_tracker_key_locked(row, column):
         last_speech_query = last_submitted_query or query_buffer
         return True
     char = KEY_MATRIX_QUERY_CHARS.get((row, column))
-    if char and current_frame_looks_like_dictionary_index_list():
-        if query_tracker_pending_index_char == char and not query_buffer:
-            query_buffer = char
-            last_submitted_query = char
-            last_speech_query = ""
-            query_tracker_pending_index_char = ""
-            query_tracker_mode = "result"
-        else:
-            query_tracker_pending_index_char = char
-            query_tracker_mode = "index"
+    input_screen = bool(char) and current_frame_looks_like_dictionary_input()
+    if char and not input_screen and current_frame_looks_like_dictionary_index_list():
+        # The first letter also wakes the dictionary task.  Defer accounting
+        # until a later key sees the edit field; retries of that wake key must
+        # not manufacture a submitted one-letter query in diagnostics.
+        query_tracker_pending_index_char = char
+        query_tracker_mode = "index"
         return False
     if (
         char
-        and not current_frame_looks_like_dictionary_input()
+        and not input_screen
         and (row, column) in KEY_MATRIX_DICTIONARY_LAUNCHERS
     ):
         query_tracker_mode = "menu"
         return False
     if char and len(query_buffer) < 32:
-        if not current_frame_looks_like_dictionary_input():
+        if not input_screen:
             return False
         query_tracker_mode = "input"
+        if query_tracker_pending_index_char and not query_buffer:
+            query_buffer += query_tracker_pending_index_char
         query_tracker_pending_index_char = ""
         query_buffer += char
         last_submitted_query = ""
@@ -1130,7 +1174,11 @@ def update_query_tracker_from_input_text(text):
         for row, column in edge_keys:
             speech_triggered = update_query_tracker_key_locked(row, column) or speech_triggered
         if saw_raw_matrix:
-            for row, column in sorted(raw_matrices - query_tracker_active_matrices):
+            # Browser key presses contain both a scan-confirmed edge token and
+            # the currently held matrix level.  Count that physical transition
+            # once; otherwise diagnostics duplicate every typed character.
+            edge_key_set = set(edge_keys)
+            for row, column in sorted(raw_matrices - query_tracker_active_matrices - edge_key_set):
                 speech_triggered = update_query_tracker_key_locked(row, column) or speech_triggered
             query_tracker_active_matrices = raw_matrices
         elif not text.strip():
@@ -1804,6 +1852,10 @@ def stdout_stream_reader(proc):
 
 
 def raw_frame_reader(proc):
+    # The emulator runs above-normal to maintain real-time peripheral clocks;
+    # give its pipe consumer matching scheduling weight so a busy desktop
+    # cannot turn a 4 KiB Windows pipe into a feedback stall.
+    set_current_thread_priority(2)  # THREAD_PRIORITY_HIGHEST
     stdout_stream_reader(proc)
 
 
@@ -1951,18 +2003,27 @@ def read_raw_frame_cached():
         }
 
 
+PACKED_2BPP_RGB_LUT = tuple(
+    bytes(
+        channel
+        for shift in (6, 4, 2, 0)
+        for channel in (((value >> shift) & 0x03) * 85,) * 3
+    )
+    for value in range(256)
+)
+
+
 def packed_2bpp_to_rgb(data, width, height):
     pixel_count = int(width) * int(height)
     expected = (pixel_count + 3) // 4
     if len(data) != expected:
         raise OSError("packed 2bpp frame has an invalid size")
-    rgb = bytearray(pixel_count * 3)
-    for pixel in range(pixel_count):
-        value = (data[pixel // 4] >> (6 - (pixel & 3) * 2)) & 0x03
-        gray = value * 85
-        target = pixel * 3
-        rgb[target:target + 3] = bytes((gray, gray, gray))
-    return bytes(rgb)
+    # Convert one packed byte (four pixels) at a time through immutable lookup
+    # blocks. The former per-pixel Python loop held the GIL for roughly 15 ms
+    # per HTTP probe, starving the stdout reader and feeding visible frame
+    # jitter back into an otherwise 60 Hz emulator.
+    rgb = b"".join(PACKED_2BPP_RGB_LUT[value] for value in data)
+    return rgb[:pixel_count * 3]
 
 
 def raw_frame_as_rgb(frame):
@@ -2150,6 +2211,7 @@ def websocket_handshake(handler, note_error=None):
 
 
 def serve_raw_frame_websocket(handler):
+    set_current_thread_priority(1)  # THREAD_PRIORITY_ABOVE_NORMAL
     cfg = MODE_CONFIG[MODE]
     if not cfg["raw_frame_stdout"]:
         write_text_response(handler, 503, "raw frame websocket is disabled in this mode\n")
@@ -2653,7 +2715,8 @@ def build_emu_args():
     if cfg["file_input"]:
         args.extend(["--live-input-file", str(LIVE_INPUT), str(cfg["input_interval"])])
     if cfg["raw_frame_stdout"]:
-        args.extend(["--live-lcdc-2bpp-stdout", str(cfg["lcdc_interval"])])
+        frame_option = "--live-lcdc-rgb-stdout" if RAW_RGB_FRAME_ENABLED else "--live-lcdc-2bpp-stdout"
+        args.extend([frame_option, str(cfg["lcdc_interval"])])
         if VS1003_AUDIO_STDOUT_ENABLED:
             args.append("--live-vs1003-audio-stdout")
     else:
@@ -2666,6 +2729,8 @@ def build_emu_args():
         args.extend(["--wait-skip-kinds", WAIT_SKIP_KINDS])
     if COMPRESS_WAIT_SKIP_STEPS:
         args.append("--compress-wait-skip-steps")
+    if SUPPRESS_9288T_BOOT_DIALOGS:
+        args.append("--suppress-9288t-boot-dialogs")
     if NAND_READ_ONLY:
         args.append("--nand-read-only")
     if trace_tail is not None and trace_tail > 0:
@@ -2902,6 +2967,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         global input_release_timer, tap_id
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/files/shutdown" and FILES_ONLY:
+            write_json_response(self, 200, {"ok": True})
+            if active_httpd is not None:
+                threading.Thread(target=active_httpd.shutdown, name="files-shutdown", daemon=True).start()
+            return
         if parsed.path == "/api/preview/session":
             try:
                 length = min(4096, max(0, int(self.headers.get("Content-Length", "0"))))
@@ -3180,31 +3250,50 @@ class QuietThreadingHTTPServer(http.server.ThreadingHTTPServer):
 
 
 def acquire_app_single_instance():
-    global app_mutex_handle
-    if os.name != "nt":
+    global app_mutex_handle, app_lock_file
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        mutex_name = "Local\\Dream9288T.Files" if FILES_ONLY else "Local\\Dream9288T.App"
+        handle = kernel32.CreateMutexW(None, False, mutex_name)
+        if not handle:
+            return False
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(handle)
+            return False
+        app_mutex_handle = handle
         return True
-    import ctypes
-    from ctypes import wintypes
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
-    kernel32.CreateMutexW.restype = wintypes.HANDLE
-    handle = kernel32.CreateMutexW(None, False, "Local\\Dream9288T.App")
-    if not handle:
+    try:
+        import fcntl
+        APP_DATA_ROOT.mkdir(parents=True, exist_ok=True)
+        app_lock_file = (APP_DATA_ROOT / "Dream9288T.lock").open("a+b")
+        fcntl.flock(app_lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except (OSError, IOError):
+        if app_lock_file is not None:
+            app_lock_file.close()
+            app_lock_file = None
         return False
-    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
-        kernel32.CloseHandle(handle)
-        return False
-    app_mutex_handle = handle
-    return True
 
 
 def release_app_single_instance():
-    global app_mutex_handle
-    if app_mutex_handle is None or os.name != "nt":
+    global app_mutex_handle, app_lock_file
+    if os.name == "nt":
+        if app_mutex_handle is not None:
+            import ctypes
+            ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(app_mutex_handle)
+            app_mutex_handle = None
         return
-    import ctypes
-    ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle(app_mutex_handle)
-    app_mutex_handle = None
+    if app_lock_file is not None:
+        try:
+            import fcntl
+            fcntl.flock(app_lock_file.fileno(), fcntl.LOCK_UN)
+        finally:
+            app_lock_file.close()
+            app_lock_file = None
 
 
 def edge_executable():
@@ -3226,13 +3315,14 @@ def launch_app_window(url):
     if edge is None:
         webbrowser.open(url)
         return None
-    profile = APP_DATA_ROOT / "WebViewProfile"
+    profile = APP_DATA_ROOT / ("FilesProfile" if FILES_ONLY else "WebViewProfile")
     profile.mkdir(parents=True, exist_ok=True)
     app_window_process = subprocess.Popen([
         str(edge),
         f"--app={url}",
         f"--user-data-dir={profile}",
         "--window-size=1280,960",
+        "--window-position=80,60",
         "--no-first-run",
         "--disable-session-crashed-bubble",
         "--enable-gpu-rasterization",
@@ -3253,6 +3343,16 @@ def parse_args():
     parser.add_argument("--mode", choices=("interactive", "diagnostic"), default=MODE)
     parser.add_argument("--port", type=int, default=0 if FROZEN else PORT)
     parser.add_argument("--open-browser", action="store_true")
+    parser.add_argument("--files-only", action="store_true",
+                        help="open only the FAT16 manager without starting a second emulator")
+    parser.add_argument("--nand", default="", help="runtime NAND used by --files-only")
+    parser.add_argument("--native-fs-op", choices=("list", "info", "put", "extract", "mkdir", "rename", "remove", "move"),
+                        default="", help=argparse.SUPPRESS)
+    parser.add_argument("--native-fs-result", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--fs-path", default="/", help=argparse.SUPPRESS)
+    parser.add_argument("--fs-source", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--fs-destination", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--fs-name", default="", help=argparse.SUPPRESS)
     app_group = parser.add_mutually_exclusive_group()
     app_group.add_argument("--app-window", dest="app_window", action="store_true")
     app_group.add_argument("--no-app-window", dest="app_window", action="store_false")
@@ -3260,38 +3360,127 @@ def parse_args():
     return parser.parse_args()
 
 
+def run_native_fs_operation(args) -> int:
+    if not args.nand or not args.native_fs_result:
+        raise FatError("native FAT16 operation requires --nand and --native-fs-result")
+    nand = Path(args.nand).expanduser().resolve()
+    result_path = Path(args.native_fs_result).expanduser().resolve()
+    if not nand.is_file():
+        raise FileNotFoundError(f"runtime NAND not found: {nand}")
+
+    def safe_field(value) -> str:
+        return str(value).replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+    lines = []
+    try:
+        volume = Fat16Volume(SamsungFtlNand(nand), DEFAULT_BOOT_OFFSET)
+        if args.native_fs_op == "list":
+            info = volume.info()
+            lines.append("INFO\t{}\t{}\t{}".format(
+                int(info["freeBytes"]), int(info["clusters"] - info["freeClusters"]),
+                int(info["clusterBytes"])))
+            for entry in volume.list_directory(args.fs_path):
+                lines.append("{}\t{}\t{}\t{}".format(
+                    "D" if entry["directory"] else "F", int(entry["size"]),
+                    safe_field(entry["shortName"]), safe_field(entry["path"])))
+        elif args.native_fs_op == "info":
+            info = volume.info()
+            lines.append("OK\t{}\t{}".format(int(info["freeBytes"]), int(info["clusterBytes"])))
+        elif args.native_fs_op == "put":
+            volume.put_file(Path(args.fs_source), args.fs_destination)
+            lines.append("OK\tImported")
+        elif args.native_fs_op == "extract":
+            output = Path(args.fs_destination)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(volume.read_file(args.fs_path))
+            lines.append("OK\tExported")
+        elif args.native_fs_op == "mkdir":
+            volume.create_directory(args.fs_path)
+            lines.append("OK\tCreated")
+        elif args.native_fs_op == "rename":
+            volume.rename(args.fs_path, args.fs_name)
+            lines.append("OK\tRenamed")
+        elif args.native_fs_op == "remove":
+            volume.remove(args.fs_path, recursive=True)
+            lines.append("OK\tDeleted")
+        elif args.native_fs_op == "move":
+            volume.move(args.fs_path, args.fs_destination)
+            lines.append("OK\tMoved")
+    except (FatError, OSError, UnicodeError, ValueError) as exc:
+        lines = ["ERROR\t" + safe_field(exc)]
+
+    result_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = result_path.with_suffix(result_path.suffix + ".tmp")
+    temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(temporary, result_path)
+    return 1 if lines and lines[0].startswith("ERROR\t") else 0
+
+
 def main():
-    global MODE, PORT
+    global MODE, PORT, NAND, STAGE_DIR, TRASH_INDEX, FILES_ONLY, active_httpd
     args = parse_args()
+    if args.native_fs_op:
+        return run_native_fs_operation(args)
     MODE = args.mode
     PORT = args.port
+    FILES_ONLY = bool(args.files_only)
+    if FILES_ONLY:
+        if not args.nand:
+            raise FatError("--files-only requires --nand")
+        NAND = Path(args.nand).expanduser().resolve()
+        if not NAND.is_file():
+            raise FileNotFoundError(f"runtime NAND not found: {NAND}")
+        STAGE_DIR = NAND.parent
+        TRASH_INDEX = STAGE_DIR / "fat16_trash_index.json"
     os.chdir(SCRIPT_DIR)
     if args.app_window and not acquire_app_single_instance():
         return 0
-    prepare_preview_nand()
-    reset_emulator()
+    if not FILES_ONLY:
+        prepare_preview_nand()
+        reset_emulator()
     try:
         httpd = QuietThreadingHTTPServer((HOST, PORT), Handler)
+        active_httpd = httpd
         PORT = int(httpd.server_address[1])
         if sys.stdout is not None:
             print(f"preview mode: {MODE}", flush=True)
             print(f"screen preview server listening at http://{HOST}:{PORT}/screen_preview.html", flush=True)
             print(f"VRAM preview server listening at http://{HOST}:{PORT}/vram_preview.html", flush=True)
         if args.open_browser:
-            threading.Timer(0.6, webbrowser.open, args=(f"http://{HOST}:{PORT}/screen_preview.html?browserAudio=1",)).start()
+            query = "files=1&standaloneFiles=1" if FILES_ONLY else "browserAudio=1"
+            threading.Timer(0.6, webbrowser.open, args=(f"http://{HOST}:{PORT}/screen_preview.html?{query}",)).start()
         if args.app_window:
-            app_url = f"http://{HOST}:{PORT}/screen_preview.html?browserAudio=1&app=1"
-            app_process = launch_app_window(app_url)
-            if app_process is not None:
-                threading.Thread(
-                    target=stop_server_when_app_closes,
-                    args=(httpd, app_process),
-                    name="app-window-lifetime",
-                    daemon=True,
-                ).start()
-        httpd.serve_forever()
+            query = "files=1&standaloneFiles=1&app=1" if FILES_ONLY else "browserAudio=1&app=1"
+            app_url = f"http://{HOST}:{PORT}/screen_preview.html?{query}"
+            if sys.platform == "darwin":
+                import webview
+                server_thread = threading.Thread(target=httpd.serve_forever, name="http-server", daemon=True)
+                server_thread.start()
+                webview.create_window("Dream9288T", app_url, width=1280, height=960, min_size=(900, 760))
+                webview.start()
+                httpd.shutdown()
+                server_thread.join(timeout=5)
+            else:
+                app_process = launch_app_window(app_url)
+                # A Chromium launcher may hand the request to another process
+                # and exit immediately even though the app window is alive.
+                # The standalone file page owns its lifecycle via
+                # /api/files/shutdown, so only the full preview follows the
+                # launcher process here.
+                if app_process is not None and not FILES_ONLY:
+                    threading.Thread(
+                        target=stop_server_when_app_closes,
+                        args=(httpd, app_process),
+                        name="app-window-lifetime",
+                        daemon=True,
+                    ).start()
+                httpd.serve_forever()
+        else:
+            httpd.serve_forever()
     finally:
-        stop_emulator()
+        active_httpd = None
+        if not FILES_ONLY:
+            stop_emulator()
         release_app_single_instance()
 
 

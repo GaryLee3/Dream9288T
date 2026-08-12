@@ -377,6 +377,7 @@ struct Options {
   bool nand_read_only = false;
   bool live_input_stdin = false;
   bool live_vs1003_audio_stdout = false;
+  bool live_cpu_telemetry_stdout = false;
   bool observe_bus_accesses = false;
   std::vector<MemoryDumpRequest> memory_dumps;
   std::vector<BinaryMemoryDumpRequest> binary_memory_dumps;
@@ -670,8 +671,9 @@ void usage() {
                "              [--live-lcdc-bmp FILE WIDTH HEIGHT INTERVAL_STEPS] (use 0 0 for LCDC size)\n"
                "              [--live-lcdc-rgb-stdout INTERVAL_STEPS]\n"
                "              [--live-lcdc-2bpp-stdout INTERVAL_STEPS]\n"
-              "              [--live-vs1003-audio-stdout]\n"
-              "              [--live-status-js FILE INTERVAL_STEPS]\n"
+               "              [--live-vs1003-audio-stdout]\n"
+               "              [--live-cpu-telemetry-stdout]\n"
+               "              [--live-status-js FILE INTERVAL_STEPS]\n"
               "              [--live-input-file FILE INTERVAL_STEPS]\n"
               "              [--live-input-stdin]\n"
               "              [--observe-bus-accesses]\n"
@@ -1251,6 +1253,8 @@ bool parse_args(int argc, char **argv, Options &options) {
       options.live_input_stdin = true;
     } else if (arg == "--live-vs1003-audio-stdout") {
       options.live_vs1003_audio_stdout = true;
+    } else if (arg == "--live-cpu-telemetry-stdout") {
+      options.live_cpu_telemetry_stdout = true;
     } else if (arg == "--observe-bus-accesses") {
       options.observe_bus_accesses = true;
     } else if (arg == "--force-dt2-tp-calibration-ok") {
@@ -1841,7 +1845,11 @@ void apply_live_input_body(c33::Bus &bus, LiveInputState &state, const std::stri
   }
   constexpr std::uint64_t kTapSettleSteps = 250000ull;
   constexpr std::uint64_t kTapHoldSteps = 2500000ull;
-  constexpr std::uint64_t kKeyMinHoldUs = 100000ull;
+  // A scan-confirmed browser pulse only needs to bridge one matrix scan.  The
+  // previous 100 ms floor crossed the dictionary firmware's repeat window
+  // while the emulated CPU ran ahead, so a single click could type twice.
+  // The force-release path below still extends an unobserved pulse to 700 ms.
+  constexpr std::uint64_t kKeyMinHoldUs = 35000ull;
   constexpr std::uint64_t kKeyMaxHoldUs = 4000000ull;
 
   auto target_rows = released_live_matrix_rows();
@@ -4824,8 +4832,45 @@ void force_lcdc_2bpp(c33::Bus &bus, std::uint16_t width, std::uint16_t height) {
   bus.write8(kLcdcFrameInterruptHigh, static_cast<std::uint8_t>(bus.read8(kLcdcFrameInterruptHigh) | 0x80u));
   bus.write16(kLcdcHorizontalPanelSize, static_cast<std::uint16_t>((width / 8u) - 1u));
   bus.write16(kLcdcVerticalPanelSize, static_cast<std::uint16_t>(height - 1u));
-  bus.write16(kLcdcMode0, 0x0011u); // 2bpp, LUT-pass for direct grayscale preview.
+  const auto mode0 = bus.read16(kLcdcMode0);
+  // Keep the firmware-selected LUT mode. 9288T programs use a four-entry
+  // grayscale palette and changing LUTPASS while an application is active
+  // makes its image data mean something different from the real LCDC.
+  bus.write16(kLcdcMode0, static_cast<std::uint16_t>((mode0 & ~0x0007u) | 0x0001u));
   bus.write16(kLcdcMode1, static_cast<std::uint16_t>(bus.read16(kLcdcMode1) & ~0x0100u)); // display not blanked.
+}
+
+void refresh_configured_lcdc_geometry(c33::Bus &bus, const Options &options) {
+  // Keep the physical panel geometry stable without overwriting MODE0/MODE1.
+  // Applications legitimately switch pixel depth at runtime (for example,
+  // the 9288T rock-paper-scissors game changes from 2bpp to 4bpp).
+  static constexpr std::uint32_t kLcdcFrameInterruptHigh = 0x00380011u;
+  static constexpr std::uint32_t kLcdcHorizontalPanelSize = 0x00380042u;
+  static constexpr std::uint32_t kLcdcVerticalPanelSize = 0x0038004cu;
+  static constexpr std::uint32_t kLcdcScreenStart = 0x00380210u;
+
+  std::uint16_t width = 0;
+  std::uint16_t height = 0;
+  if (options.force_lcdc_160x240_2bpp) {
+    width = 160u;
+    height = 240u;
+  } else if (options.force_lcdc_320x240_2bpp) {
+    width = 320u;
+    height = 240u;
+  } else if (options.force_lcdc_240x160_2bpp) {
+    width = 240u;
+    height = 160u;
+  }
+
+  if (width != 0u && height != 0u) {
+    bus.write8(kLcdcFrameInterruptHigh,
+               static_cast<std::uint8_t>(bus.read8(kLcdcFrameInterruptHigh) | 0x80u));
+    bus.write16(kLcdcHorizontalPanelSize, static_cast<std::uint16_t>((width / 8u) - 1u));
+    bus.write16(kLcdcVerticalPanelSize, static_cast<std::uint16_t>(height - 1u));
+  }
+  if (options.has_force_lcdc_screen_start) {
+    bus.write16(kLcdcScreenStart, static_cast<std::uint16_t>(options.force_lcdc_screen_start));
+  }
 }
 
 void force_configured_lcdc(c33::Bus &bus, const Options &options) {
@@ -4886,19 +4931,22 @@ bool set_stdout_binary_mode() {
 #endif
 }
 
-void put_le16(std::array<std::uint8_t, 20> &out, std::size_t offset, std::uint16_t value) {
+template <std::size_t Size>
+void put_le16(std::array<std::uint8_t, Size> &out, std::size_t offset, std::uint16_t value) {
   out[offset] = static_cast<std::uint8_t>(value & 0xffu);
   out[offset + 1u] = static_cast<std::uint8_t>((value >> 8u) & 0xffu);
 }
 
-void put_le32(std::array<std::uint8_t, 20> &out, std::size_t offset, std::uint32_t value) {
+template <std::size_t Size>
+void put_le32(std::array<std::uint8_t, Size> &out, std::size_t offset, std::uint32_t value) {
   out[offset] = static_cast<std::uint8_t>(value & 0xffu);
   out[offset + 1u] = static_cast<std::uint8_t>((value >> 8u) & 0xffu);
   out[offset + 2u] = static_cast<std::uint8_t>((value >> 16u) & 0xffu);
   out[offset + 3u] = static_cast<std::uint8_t>((value >> 24u) & 0xffu);
 }
 
-void put_le64(std::array<std::uint8_t, 20> &out, std::size_t offset, std::uint64_t value) {
+template <std::size_t Size>
+void put_le64(std::array<std::uint8_t, Size> &out, std::size_t offset, std::uint64_t value) {
   for (std::size_t i = 0; i < 8u; ++i) {
     out[offset + i] = static_cast<std::uint8_t>((value >> (i * 8u)) & 0xffu);
   }
@@ -5031,6 +5079,100 @@ bool write_vs1003_audio_stdout_chunk(std::uint64_t generation, c33::vs1003::Stre
   g_live_metrics.last_vs1003_audio_chunk_bytes = bytes.size();
   g_live_metrics.max_vs1003_audio_chunk_bytes =
       std::max<std::uint64_t>(g_live_metrics.max_vs1003_audio_chunk_bytes, bytes.size());
+  return true;
+}
+
+std::uint32_t telemetry_rate(std::uint64_t current, std::uint64_t previous, double seconds) {
+  if (seconds <= 0.0 || current < previous) {
+    return 0;
+  }
+  const auto rate = static_cast<double>(current - previous) / seconds;
+  return static_cast<std::uint32_t>(std::clamp(
+      rate, 0.0, static_cast<double>(std::numeric_limits<std::uint32_t>::max())));
+}
+
+bool write_cpu_telemetry_stdout(const c33::CpuState &state, c33::Bus &bus,
+                                std::uint64_t executed_steps, std::uint64_t sequence,
+                                std::string &error) {
+  static auto previous_time = std::chrono::steady_clock::time_point::min();
+  static std::uint64_t previous_steps = 0;
+  static std::uint64_t previous_cycles = 0;
+  static std::uint64_t previous_bus_accesses = 0;
+  static std::uint64_t previous_frames = 0;
+  static std::array<std::uint32_t, 8> previous_regs{};
+  static bool have_previous_regs = false;
+
+  const auto now = std::chrono::steady_clock::now();
+  const auto seconds = previous_time == std::chrono::steady_clock::time_point::min()
+      ? 0.0 : std::chrono::duration<double>(now - previous_time).count();
+  const auto bus_accesses = bus.bus_access_count();
+  const auto frames = bus.lcdc_frame_count();
+  const auto steps_per_second = telemetry_rate(executed_steps, previous_steps, seconds);
+  const auto cycles_per_second = telemetry_rate(state.cycles, previous_cycles, seconds);
+  const auto bus_per_second = telemetry_rate(bus_accesses, previous_bus_accesses, seconds);
+  const auto frame_millihz = static_cast<std::uint32_t>(std::min<double>(
+      static_cast<double>(std::numeric_limits<std::uint32_t>::max()),
+      static_cast<double>(telemetry_rate(frames, previous_frames, seconds)) * 1000.0));
+
+  ScopedBusIoDiagnostics scoped_io_diag(bus, false);
+  const auto opcode = bus.read16(state.pc & 0x0ffffffeu);
+  const auto disasm = c33::disassemble_basic(opcode);
+
+  std::uint16_t flags = 0;
+  if (state.halted) flags |= 0x0001u;
+  if (state.faulted) flags |= 0x0002u;
+  for (std::size_t index = 0; index < previous_regs.size(); ++index) {
+    if (have_previous_regs && state.r[index] != previous_regs[index]) {
+      flags |= static_cast<std::uint16_t>(1u << (index + 8u));
+    }
+    previous_regs[index] = state.r[index];
+  }
+  have_previous_regs = true;
+
+  // Fixed-size payload keeps the reader cheap and resynchronizable. All fields
+  // describe the running core; the UI does not synthesize instruction data.
+  std::array<std::uint8_t, 148> payload{};
+  put_le32(payload, 0u, state.pc);
+  put_le32(payload, 4u, state.psr.value());
+  put_le32(payload, 8u, state.sp);
+  put_le16(payload, 12u, opcode);
+  put_le16(payload, 14u, flags);
+  put_le64(payload, 16u, executed_steps);
+  put_le64(payload, 24u, state.cycles);
+  put_le64(payload, 32u, frames);
+  put_le32(payload, 40u, steps_per_second);
+  put_le32(payload, 44u, cycles_per_second);
+  put_le32(payload, 48u, bus_per_second);
+  put_le32(payload, 52u, frame_millihz);
+  put_le32(payload, 56u, static_cast<std::uint32_t>(std::min<std::uint64_t>(
+      g_live_metrics.stdin_input_event_count, 0xffffffffull)));
+  put_le64(payload, 60u, g_live_metrics.vs1003_audio_bytes);
+  for (std::size_t index = 0; index < 8u; ++index) {
+    put_le32(payload, 68u + index * 4u, state.r[index]);
+  }
+  std::memcpy(payload.data() + 100u, disasm.data(), std::min<std::size_t>(47u, disasm.size()));
+
+  std::array<std::uint8_t, 20> header{};
+  header[0] = 'C';
+  header[1] = '3';
+  header[2] = 'T';
+  header[3] = 'M';
+  put_le16(header, 4u, 1u);
+  put_le16(header, 6u, 0u);
+  put_le64(header, 8u, sequence);
+  put_le32(header, 16u, static_cast<std::uint32_t>(payload.size()));
+  if (std::fwrite(header.data(), 1, header.size(), stdout) != header.size() ||
+      std::fwrite(payload.data(), 1, payload.size(), stdout) != payload.size() ||
+      std::fflush(stdout) != 0) {
+    error = "failed to write CPU telemetry stream to stdout";
+    return false;
+  }
+
+  previous_time = now;
+  previous_steps = executed_steps;
+  previous_cycles = state.cycles;
+  previous_bus_accesses = bus_accesses;
+  previous_frames = frames;
   return true;
 }
 
@@ -5427,6 +5569,8 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
   }
   const auto recent_unknown_json = recent_unknown_accesses_json(bus, 8u);
   const auto &last_nand_dma_bytes = bus.last_hsdma_nand_bytes();
+  const auto current_opcode = bus.read16(state.pc & 0x0ffffffeu);
+  const auto current_disasm = c33::disassemble_basic(current_opcode);
 
   std::FILE *file = std::fopen(request.path.c_str(), "wb");
   if (!file) {
@@ -5577,6 +5721,7 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             "  },\n"
                             "  pc: \"%s\",\n"
                             "  psr: \"%s\",\n"
+                            "  instruction: { opcode: \"%s\", disasm: \"%s\" },\n"
                             "  sp: \"%s\",\n"
                             "  halted: %s,\n"
                             "  faulted: %s,\n"
@@ -5928,7 +6073,9 @@ bool write_live_status_js(const c33::CpuState &state, c33::Bus &bus, std::uint64
                             static_cast<unsigned long long>(g_live_metrics.pc_sample_count),
                             g_live_metrics.pc_hotspots.c_str(),
                             hex_string(state.pc, 8).c_str(),
-                            hex_string(state.psr.value(), 8).c_str(), hex_string(state.sp, 8).c_str(),
+                            hex_string(state.psr.value(), 8).c_str(),
+                            hex_string(current_opcode, 4).c_str(), current_disasm.c_str(),
+                            hex_string(state.sp, 8).c_str(),
                             state.halted ? "true" : "false", state.faulted ? "true" : "false",
                             static_cast<unsigned long long>(unknown_total), recent_unknown_json.c_str(),
                             hex_string(state.r[0], 8).c_str(), hex_string(state.r[1], 8).c_str(),
@@ -6205,8 +6352,8 @@ bool write_vram_image(c33::Bus &bus, const VramImageDumpRequest &dump, std::stri
   }
 
   if (dump.raw_2bpp_stdout) {
-    if (bpp != 2u || !lcdc_lutpass || lcdc_color) {
-      error = "native 2bpp stdout requires a grayscale 2bpp LUT-pass LCDC mode";
+    if ((bpp != 1u && bpp != 2u && bpp != 4u && bpp != 8u) || lcdc_color) {
+      error = "packed grayscale stdout requires a grayscale 1/2/4/8bpp LCDC mode";
       return false;
     }
     const auto packed_bytes = static_cast<std::size_t>((pixel_count + 3ull) / 4ull);
@@ -6216,12 +6363,33 @@ bool write_vram_image(c33::Bus &bus, const VramImageDumpRequest &dump, std::stri
       for (unsigned long long pixel = 0; pixel < pixel_count; ++pixel) {
         const auto source_pixel =
             (pixel / width) * static_cast<unsigned long long>(source_width) + (pixel % width);
-        const auto source_byte = pixels[static_cast<std::size_t>(source_offset + source_pixel / 4ull)];
-        const auto source_shift = 6u - static_cast<unsigned>(source_pixel & 3ull) * 2u;
-        const auto index = static_cast<std::uint8_t>((source_byte >> source_shift) & 0x03u);
+        std::uint8_t index = 0;
+        if (bpp == 8u) {
+          index = pixels[static_cast<std::size_t>(source_offset + source_pixel)];
+        } else if (bpp == 4u) {
+          const auto source_byte = pixels[static_cast<std::size_t>(source_offset + source_pixel / 2ull)];
+          index = static_cast<std::uint8_t>((source_pixel & 1ull) == 0 ? source_byte >> 4u
+                                                                      : source_byte & 0x0fu);
+        } else if (bpp == 2u) {
+          const auto source_byte = pixels[static_cast<std::size_t>(source_offset + source_pixel / 4ull)];
+          const auto source_shift = 6u - static_cast<unsigned>(source_pixel & 3ull) * 2u;
+          index = static_cast<std::uint8_t>((source_byte >> source_shift) & 0x03u);
+        } else {
+          const auto source_byte = pixels[static_cast<std::size_t>(source_offset + source_pixel / 8ull)];
+          const auto source_shift = 7u - static_cast<unsigned>(source_pixel & 7ull);
+          index = static_cast<std::uint8_t>((source_byte >> source_shift) & 0x01u);
+        }
+
+        auto output = lcdc_lutpass
+                          ? static_cast<std::uint8_t>(
+                                (static_cast<unsigned>(index) * 3u + ((1u << bpp) - 2u) / 2u) /
+                                ((1u << bpp) - 1u))
+                          : static_cast<std::uint8_t>(
+                                (static_cast<unsigned>(lcdc_palette[index * 3u + 1u]) * 3u + 127u) /
+                                255u);
         const auto target_shift = 6u - static_cast<unsigned>(pixel & 3ull) * 2u;
         packed[static_cast<std::size_t>(pixel / 4ull)] = static_cast<std::uint8_t>(
-            packed[static_cast<std::size_t>(pixel / 4ull)] | (index << target_shift));
+            packed[static_cast<std::size_t>(pixel / 4ull)] | (output << target_shift));
       }
     }
     return write_2bpp_stdout_frame(width, height, bus.lcdc_frame_count(), packed, error);
@@ -6689,7 +6857,8 @@ int main(int argc, char **argv) {
                   [](const VramImageDumpRequest &dump) {
                     return dump.raw_rgb_stdout || dump.raw_2bpp_stdout;
                   });
-  if ((has_raw_stdout_output || options.live_vs1003_audio_stdout) && !set_stdout_binary_mode()) {
+  if ((has_raw_stdout_output || options.live_vs1003_audio_stdout ||
+       options.live_cpu_telemetry_stdout) && !set_stdout_binary_mode()) {
     std::cerr << "failed to switch stdout to binary mode\n";
     return 1;
   }
@@ -6744,7 +6913,14 @@ int main(int argc, char **argv) {
     const auto elapsed_budget_us = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(budget_time - peripheral_realtime_last_budget_time)
             .count());
-    peripheral_realtime_last_budget_time = budget_time;
+    // Calls commonly arrive less than one microsecond apart. Advancing the
+    // origin even when duration_cast rounded that interval to zero discarded
+    // almost all wall time under a busy firmware loop, leaving LCDC and audio
+    // clocks hundreds of milliseconds behind. Consume whole microseconds and
+    // retain the fractional remainder for the next call.
+    if (elapsed_budget_us != 0) {
+      peripheral_realtime_last_budget_time += std::chrono::microseconds(elapsed_budget_us);
+    }
     const auto accrued_cycles = std::min(elapsed_budget_us * kNominalPeripheralCyclesPerUs,
                                          kRealtimePeripheralMaxBudgetCycles);
     peripheral_realtime_budget_cycles =
@@ -6950,17 +7126,27 @@ int main(int argc, char **argv) {
   std::vector<std::uint64_t> live_dump_next_steps(options.vram_image_dumps.size(), 0);
   std::vector<std::chrono::steady_clock::time_point> live_dump_last_wall_writes(
       options.vram_image_dumps.size(), std::chrono::steady_clock::time_point::min());
+  static constexpr std::uint64_t kLiveOutputPollIntervalSteps = 512ull;
+  std::uint64_t live_output_next_poll_step = 0;
+  auto live_output_next_poll_wall = std::chrono::steady_clock::time_point::min();
   std::uint64_t live_status_last_frame = std::numeric_limits<std::uint64_t>::max();
   std::uint64_t live_status_next_step = options.live_status.interval;
   auto live_status_last_wall_write = std::chrono::steady_clock::time_point::min();
   std::uint64_t peripheral_cycle_accum = 0;
   static constexpr std::uint64_t kRealtimePeripheralCatchupPollSteps = 1000ull;
   std::uint64_t realtime_peripheral_catchup_next_step = 0;
+  auto realtime_peripheral_catchup_next_wall = std::chrono::steady_clock::time_point::min();
   auto advance_realtime_peripherals_to_wall = [&]() {
-    if (!peripheral_realtime_enabled || executed_steps < realtime_peripheral_catchup_next_step) {
+    if (!peripheral_realtime_enabled) {
+      return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (executed_steps < realtime_peripheral_catchup_next_step &&
+        now < realtime_peripheral_catchup_next_wall) {
       return;
     }
     realtime_peripheral_catchup_next_step = executed_steps + kRealtimePeripheralCatchupPollSteps;
+    realtime_peripheral_catchup_next_wall = now + std::chrono::milliseconds(1);
     const auto applied_cycles =
         cpu.state().halt_mode == c33::HaltMode::Sleep
             ? advance_sleep_wakeup_profiled(kRealtimePeripheralMaxBudgetCycles)
@@ -6975,7 +7161,13 @@ int main(int argc, char **argv) {
       return;
     }
     const auto applied_cycles = advance_peripherals_profiled(peripheral_cycle_accum);
-    peripheral_cycle_accum = applied_cycles >= peripheral_cycle_accum ? 0 : peripheral_cycle_accum - applied_cycles;
+    // In real-time mode peripherals follow the host wall clock. CPU cycles
+    // produced ahead of that clock are intentionally clamped and must not be
+    // retained as an ever-growing backlog; wall catch-up below supplies time
+    // when the CPU is slower instead.
+    peripheral_cycle_accum = peripheral_realtime_enabled || applied_cycles >= peripheral_cycle_accum
+                                 ? 0
+                                 : peripheral_cycle_accum - applied_cycles;
     if (applied_cycles != 0) {
       request_peripheral_interrupts(cpu, bus);
     }
@@ -7007,13 +7199,6 @@ int main(int argc, char **argv) {
   std::uint32_t log_9288t_fopen_path_count = 0;
   std::uint32_t suppress_9288t_date_prompt_count = 0;
   std::uint32_t suppress_9288t_time_autostart_count = 0;
-  c33::CpuState resume_9288t_date_prompt_state{};
-  std::vector<std::uint8_t> resume_9288t_date_prompt_ram;
-  std::vector<std::uint8_t> resume_9288t_date_prompt_vram;
-  std::vector<std::uint8_t> resume_9288t_date_prompt_sdram;
-  std::vector<std::uint8_t> resume_9288t_date_prompt_external_low;
-  bool resume_9288t_date_prompt_state_valid = false;
-  std::uint32_t resume_9288t_date_prompt_count = 0;
   std::uint32_t log_9288t_fopen_branch_count = 0;
   std::uint32_t log_9288t_data_fopen_count = 0;
   std::uint32_t log_9288t_dictionary_open_detail_count = 0;
@@ -7142,11 +7327,17 @@ int main(int argc, char **argv) {
   g_live_metrics.live_input_stdin_enabled = options.live_input_stdin;
   g_live_metrics.live_input_stdin_poll_interval_steps =
       options.live_input_stdin ? static_cast<std::uint32_t>(kLiveInputStdinPollIntervalSteps) : 0u;
-  static constexpr auto kInteractiveLiveOutputMinInterval = std::chrono::milliseconds(16);
+  // LCDC advances at about 60 Hz (16.67 ms). A 16 ms wall gate left almost no
+  // scheduler margin on Windows: a poll just before the boundary discarded
+  // that hardware frame and the browser visibly fell toward 30-45 FPS under
+  // input load. The frame-number check below remains the authoritative limit,
+  // so a 10 ms gate cannot manufacture frames beyond the emulated LCDC rate.
+  static constexpr auto kInteractiveLiveOutputMinInterval = std::chrono::milliseconds(10);
   // The browser only reads the diagnostic status at 500 ms by default.  Writing
   // the same large JavaScript object ten times per second needlessly competes
   // with the emulation and display threads, even while diagnostics are hidden.
   static constexpr auto kInteractiveLiveStatusMinInterval = std::chrono::milliseconds(500);
+  static constexpr auto kInteractiveCpuTelemetryInterval = std::chrono::milliseconds(50);
   const bool live_output_wall_pacing = g_live_metrics.preview_mode == "interactive";
   g_live_metrics.live_output_wall_pacing_enabled = live_output_wall_pacing;
   g_live_metrics.live_output_min_interval_ms =
@@ -7195,9 +7386,22 @@ int main(int argc, char **argv) {
   static constexpr std::size_t kLiveVs1003AudioMaxChunkBytes = 16u * 1024u;
   static constexpr auto kLiveVs1003AudioMaxDelay = std::chrono::milliseconds(30);
   auto live_vs1003_audio_first_pending = std::chrono::steady_clock::time_point::min();
+  auto live_vs1003_audio_generation = bus.vs1003_audio_stream_generation();
   auto flush_live_vs1003_audio_stdout = [&](bool force, std::string &audio_error) -> bool {
     if (!options.live_vs1003_audio_stdout) {
       return true;
+    }
+    const auto current_generation = bus.vs1003_audio_stream_generation();
+    if (current_generation != live_vs1003_audio_generation) {
+      // A generation can end without leaving payload bytes behind (for
+      // example, VS1003 reset/exit commands). Export a one-byte boundary so
+      // browser playback can finalize the preceding stream immediately.
+      const std::vector<std::uint8_t> boundary{0u};
+      if (!write_vs1003_audio_stdout_chunk(current_generation, c33::vs1003::StreamKind::None,
+                                           boundary, audio_error)) {
+        return false;
+      }
+      live_vs1003_audio_generation = current_generation;
     }
     auto pending = bus.vs1003_audio_stream_bytes_pending();
     if (pending == 0) {
@@ -7254,6 +7458,8 @@ int main(int argc, char **argv) {
     return !options.live_input_stdin ||
            live_input_stdin_queue().live_status_enabled.load(std::memory_order_acquire);
   };
+  auto cpu_telemetry_last_write = std::chrono::steady_clock::time_point::min();
+  std::uint64_t cpu_telemetry_sequence = 0;
   bus.set_bus_access_observation_enabled(options.observe_bus_accesses);
   force_configured_lcdc(bus, options);
   if (options.inject_9288t_firmware_gui_demo) {
@@ -7274,6 +7480,66 @@ int main(int argc, char **argv) {
   for (const auto &watch : options.memory_watches) {
     memory_watch_snapshots.push_back(sample_memory_watch(bus, watch));
   }
+  const auto poll_live_outputs = [&]() -> bool {
+    const auto poll_now = std::chrono::steady_clock::now();
+    if (live_output_wall_pacing) {
+      // Wait-loop accelerators can charge thousands of non-aligned steps, and
+      // firmware shims can complete a state transition without charging a CPU
+      // instruction at all. Poll when either the step or wall threshold is
+      // reached so neither case can freeze a real-time LCDC frame.
+      if (executed_steps < live_output_next_poll_step && poll_now < live_output_next_poll_wall) {
+        return true;
+      }
+      live_output_next_poll_step = executed_steps + kLiveOutputPollIntervalSteps;
+      live_output_next_poll_wall = poll_now + std::chrono::milliseconds(1);
+    }
+    sync_jit_metrics();
+    refresh_configured_lcdc_geometry(bus, options);
+    const auto live_frame_count = bus.lcdc_frame_count();
+    const auto live_output_now = poll_now;
+    if (options.live_cpu_telemetry_stdout &&
+        (cpu_telemetry_last_write == std::chrono::steady_clock::time_point::min() ||
+         live_output_now - cpu_telemetry_last_write >= kInteractiveCpuTelemetryInterval)) {
+      if (!write_cpu_telemetry_stdout(cpu.state(), bus, executed_steps,
+                                      ++cpu_telemetry_sequence, error)) {
+        return false;
+      }
+      cpu_telemetry_last_write = live_output_now;
+    }
+    for (std::size_t dump_index = 0; dump_index < options.vram_image_dumps.size(); ++dump_index) {
+      const auto &dump = options.vram_image_dumps[dump_index];
+      if (!should_write_live_dump(dump_index, dump, live_frame_count, live_output_now)) {
+        continue;
+      }
+      if (!write_vram_image_timed(bus, dump, error)) {
+        return false;
+      }
+      note_live_dump_written(dump_index, dump, live_frame_count, live_output_now);
+    }
+    if (!options.live_status.path.empty() && live_status_output_enabled()) {
+      const bool frame_due = live_frame_count != 0 && live_frame_count != live_status_last_frame;
+      const bool step_due = executed_steps >= live_status_next_step;
+      if (frame_due || step_due) {
+        const bool wall_due =
+            !live_output_wall_pacing ||
+            live_status_last_wall_write == std::chrono::steady_clock::time_point::min() ||
+            live_output_now - live_status_last_wall_write >= kInteractiveLiveStatusMinInterval;
+        if (!wall_due) {
+          ++g_live_metrics.live_output_skip_count;
+          live_status_last_frame = live_frame_count;
+          live_status_next_step = executed_steps + options.live_status.interval;
+        } else {
+          if (!write_live_status_js(cpu.state(), bus, executed_steps, options.live_status, error)) {
+            return false;
+          }
+          live_status_last_frame = live_frame_count;
+          live_status_next_step = executed_steps + options.live_status.interval;
+          live_status_last_wall_write = live_output_now;
+        }
+      }
+    }
+    return true;
+  };
   std::map<std::uint64_t, std::uint64_t> wait_skip_log_counts;
   const auto try_enter_9288t_gdi_demo = [&]() -> bool {
     if (!options.inject_9288t_firmware_gui_demo || !inject_9288t_firmware_gui_demo_available ||
@@ -7315,6 +7581,17 @@ int main(int argc, char **argv) {
       return 1;
     }
     if (!flush_live_vs1003_audio_stdout(false, error)) {
+      std::cerr << error << "\n";
+      return 1;
+    }
+    // Hardware clocks keep running while firmware shims handle an operation
+    // without executing a normal CPU instruction. Advance from wall time here
+    // so LCDC, timers and audio cannot stall behind an unchanged step count.
+    advance_realtime_peripherals_to_wall();
+    // Successful wait-loop accelerators continue before the normal tail of
+    // this loop. Poll here as well so consecutive skips cannot starve LCDC
+    // delivery while keys are driving repaint-heavy firmware paths.
+    if (live_output_wall_pacing && !poll_live_outputs()) {
       std::cerr << error << "\n";
       return 1;
     }
@@ -7441,8 +7718,9 @@ int main(int argc, char **argv) {
       if (!options.run_peripherals) {
         break;
       }
+      std::size_t live_input_events = 0;
       if (options.live_input_stdin) {
-        drain_live_input_stdin_profiled(executed_steps);
+        live_input_events = drain_live_input_stdin_profiled(executed_steps);
         request_peripheral_interrupts(cpu, bus);
       }
       if (!options.live_input.path.empty()) {
@@ -7471,6 +7749,16 @@ int main(int argc, char **argv) {
       peripheral_cycle_accum = 0;
       log_memory_watch_changes(bus, options.memory_watches, memory_watch_snapshots, *debug_output, executed_steps,
                                cpu.state().pc, bus.fetch16(cpu.state().pc), "halt-peripherals", cpu.state());
+      if (live_input_events != 0) {
+        // Matrix applications can enter HALT after masking their key interrupt
+        // channels. The physical keyboard is still a hardware wake source, so
+        // let a delivered host key edge resume execution for firmware polling.
+        cpu.state().ext.clear();
+        cpu.state().delay.clear();
+        cpu.state().halted = false;
+        cpu.state().halt_mode = c33::HaltMode::None;
+        continue;
+      }
       if (options.emulate_loader_poweridle &&
           is_runtime_low_poweridle_recovery_pc(cpu.state().pc, pc_outside_fault_guard_armed)) {
         if (!bus.interrupt_requests().empty()) {
@@ -7487,7 +7775,7 @@ int main(int argc, char **argv) {
             return_from_low_poweridle(4u)) {
           continue;
         }
-        force_configured_lcdc(bus, options);
+        refresh_configured_lcdc_geometry(bus, options);
         const auto live_frame_count = bus.lcdc_frame_count();
         const auto live_output_now = std::chrono::steady_clock::now();
         for (std::size_t dump_index = 0; dump_index < options.vram_image_dumps.size(); ++dump_index) {
@@ -7537,7 +7825,7 @@ int main(int argc, char **argv) {
         continue;
       }
       if (!requested_interrupt) {
-        force_configured_lcdc(bus, options);
+        refresh_configured_lcdc_geometry(bus, options);
         const auto live_frame_count = bus.lcdc_frame_count();
         const auto live_output_now = std::chrono::steady_clock::now();
         for (std::size_t dump_index = 0; dump_index < options.vram_image_dumps.size(); ++dump_index) {
@@ -7636,12 +7924,6 @@ int main(int argc, char **argv) {
         skip_9288t_resource_parse_error_log_count = 0;
         suppress_9288t_date_prompt_count = 0;
         suppress_9288t_time_autostart_count = 0;
-        resume_9288t_date_prompt_state_valid = false;
-        resume_9288t_date_prompt_ram.clear();
-        resume_9288t_date_prompt_vram.clear();
-        resume_9288t_date_prompt_sdram.clear();
-        resume_9288t_date_prompt_external_low.clear();
-        resume_9288t_date_prompt_count = 0;
         skip_9288t_os_sleep_logged = false;
         force_9288t_dictview_paint_injected = false;
         resource_init_call_injected = false;
@@ -7918,22 +8200,6 @@ int main(int argc, char **argv) {
         in_9288t_boot_date_handler &&
         (registers_contain_9288t_date_time_prompt(bus, cpu.state()) ||
          stack_contains_9288t_date_time_prompt(bus, cpu.state()));
-    if (!options.suppress_9288t_boot_dialogs &&
-        (pc == 0x020f722eu || has_9288t_date_prompt_argument) &&
-        !resume_9288t_date_prompt_state_valid && resume_9288t_date_prompt_count == 0u) {
-      resume_9288t_date_prompt_state = cpu.state();
-      // The warning's legacy reset path runs after nested GUI, allocator and
-      // scheduler activity. Rewinding only CpuState leaves those writable
-      // memories at a later point in time and eventually returns through a
-      // stale interrupt or heap frame. Snapshot the writable machine state so
-      // acknowledging the real firmware dialog is equivalent to taking its
-      // normal post-dialog branch, without hiding the dialog from the user.
-      resume_9288t_date_prompt_ram = bus.ram();
-      resume_9288t_date_prompt_vram = bus.vram();
-      resume_9288t_date_prompt_sdram = bus.sdram();
-      resume_9288t_date_prompt_external_low = bus.external_low();
-      resume_9288t_date_prompt_state_valid = true;
-    }
     if (options.suppress_9288t_boot_dialogs &&
         (pc == 0x020f722eu || has_9288t_date_prompt_argument) &&
         suppress_9288t_date_prompt_count == 0u) {
@@ -9518,36 +9784,6 @@ int main(int argc, char **argv) {
     const auto cycles_before = cpu.state().cycles;
     bus.set_current_pc(pc);
     bus.set_current_sp(cpu.state().sp);
-    // The 9288T warning is a real, user-visible part of startup, but this
-    // firmware build closes it by calling the hardware reset vector. On the
-    // original device the reset controller restarts the boot flow; executing
-    // that low-ROM call literally in the emulator loses the active LCD page.
-    // Resume from the state saved at dialog entry and take the firmware's
-    // normal post-dialog cleanup only after the user dismisses the warning.
-    if (resume_9288t_date_prompt_state_valid && pc < 0x00000100u) {
-      const auto completed_cycles = cpu.state().cycles;
-      bus.ram() = std::move(resume_9288t_date_prompt_ram);
-      bus.vram() = std::move(resume_9288t_date_prompt_vram);
-      bus.sdram() = std::move(resume_9288t_date_prompt_sdram);
-      bus.external_low() = std::move(resume_9288t_date_prompt_external_low);
-      cpu.state() = resume_9288t_date_prompt_state;
-      cpu.state().pc = 0x020f73e8u;
-      cpu.state().cycles = std::max(cpu.state().cycles, completed_cycles) + 8u;
-      cpu.state().ext.clear();
-      cpu.state().delay.clear();
-      cpu.state().repeat.clear();
-      bus.set_ttbr(cpu.state().ttbr);
-      cpu.clear_jit_cache();
-      resume_9288t_date_prompt_state_valid = false;
-      ++resume_9288t_date_prompt_count;
-      if (debug_output != nullptr) {
-        *debug_output << "[9288t-date-change-dialog-completed step=" << std::dec
-                      << executed_steps << " cycles=" << cpu.state().cycles
-                      << " resume=0x020f73e8]\n";
-        debug_output->flush();
-      }
-      continue;
-    }
     // High-resolution clock queries are surprisingly expensive on Windows.
     // Sampling one instruction in 1024 preserves a useful diagnostic profile
     // without putting two clock reads in the hottest interpreter path.
@@ -9634,49 +9870,12 @@ int main(int argc, char **argv) {
       break;
     }
 
-    // Poll live outputs in small instruction batches.  At the measured preview
-    // rate this is sub-millisecond, while avoiding a wall-clock query and LCDC
-    // reconfiguration check after every interpreted instruction.
-    static constexpr std::uint64_t kLiveOutputPollMask = 0x1ffu;
-    if (!live_output_wall_pacing || (executed_steps & kLiveOutputPollMask) == 0u) {
-      sync_jit_metrics();
-      force_configured_lcdc(bus, options);
-      const auto live_frame_count = bus.lcdc_frame_count();
-      const auto live_output_now = std::chrono::steady_clock::now();
-      for (std::size_t dump_index = 0; dump_index < options.vram_image_dumps.size(); ++dump_index) {
-        const auto &dump = options.vram_image_dumps[dump_index];
-        if (!should_write_live_dump(dump_index, dump, live_frame_count, live_output_now)) {
-          continue;
-        }
-        if (!write_vram_image_timed(bus, dump, error)) {
-          std::cerr << error << "\n";
-          return 1;
-        }
-        note_live_dump_written(dump_index, dump, live_frame_count, live_output_now);
-      }
-      if (!options.live_status.path.empty() && live_status_output_enabled()) {
-        const bool frame_due = live_frame_count != 0 && live_frame_count != live_status_last_frame;
-        const bool step_due = executed_steps >= live_status_next_step;
-        if (frame_due || step_due) {
-          const bool wall_due =
-              !live_output_wall_pacing ||
-              live_status_last_wall_write == std::chrono::steady_clock::time_point::min() ||
-              live_output_now - live_status_last_wall_write >= kInteractiveLiveStatusMinInterval;
-          if (!wall_due) {
-            ++g_live_metrics.live_output_skip_count;
-            live_status_last_frame = live_frame_count;
-            live_status_next_step = executed_steps + options.live_status.interval;
-          } else {
-            if (!write_live_status_js(cpu.state(), bus, executed_steps, options.live_status, error)) {
-              std::cerr << error << "\n";
-              return 1;
-            }
-            live_status_last_frame = live_frame_count;
-            live_status_next_step = executed_steps + options.live_status.interval;
-            live_status_last_wall_write = live_output_now;
-          }
-        }
-      }
+    // Diagnostic mode preserves per-step output polling; interactive mode was
+    // already polled at the loop head so accelerated branches share the same
+    // path as ordinary CPU execution.
+    if (!live_output_wall_pacing && !poll_live_outputs()) {
+      std::cerr << error << "\n";
+      return 1;
     }
   }
 

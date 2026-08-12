@@ -1679,6 +1679,13 @@ def check_screen_preview_layout_contract():
         if keymap_by_code.get(code) != matrix
     }
     checks = {
+        "standaloneFat16ManagerLayout": (
+            'body.standalone-files .file-manager' in html
+            and 'params.get("standaloneFiles") === "1"' in html
+            and 'fetch("/api/files/shutdown", { method: "POST", keepalive: true })' in html
+            and 'window.addEventListener("pagehide", shutdownStandaloneFileManager)' in html
+            and 'fileManagerClose.textContent = "关闭文件管理"' in html
+        ),
         "diagnosticsHiddenByDefault": "aside {\n      display: none;" in html,
         "diagnosticsShownByClass": "body.show-diagnostics aside {\n      display: grid;" in html,
         "keyboardScrolls": ".keyboard-zone" in html and "overflow-x: auto;" in html and "overflow-y: auto;" in html,
@@ -1767,23 +1774,41 @@ def check_screen_preview_layout_contract():
             and "calc(48vh" not in screen_wrap_css
         ),
         "pageCreditsAuthors": (
-            "<title>Dream9288T Preview</title>" in html
-            and "<h1>Dream9288T Preview</h1>" in html
+            "<title>Dream9288T Preview2</title>" in html
+            and "<h1>Dream9288T Preview2</h1>" in html
             and '<div class="author-credit">Developed by 钳工、GaryLee</div>' in html
+        ),
+        "aboutCardCarriesApprovedStatement": (
+            'id="aboutToggle" class="utility-button"' in html
+            and 'id="aboutOverlay" class="about-overlay"' in html
+            and "写给每一位打开 Dream9288T 的人" in html
+            and "关于项目的使用与发布" in html
+            and "我决定开发 Dream9288T" in html
+            and "我暂不向公众开放本项目源代码" in html
+            and 'class="about-signature"' in html
+            and "Gary.Lee" in html
+            and 'datetime="2026-07-15"' in html
+            and "text-indent: 2em;" in html
+            and "永久停止后续公开版本的更新与发布" in html
+            and "如 BBK 原开发者希望了解项目实现" not in html
+            and "function setAboutVisible(visible)" in html
         ),
         "compactCpuMonitorToggle": (
             'id="cpuMonitorToggle" class="utility-button"' in html
             and 'id="cpuMonitor" class="cpu-monitor"' in html
-            and 'id="cpuScope"' in html
+            and 'class="cpu-data-grid"' in html
+            and 'id="cpuScope"' not in html
             and "function setCpuMonitorVisible(visible)" in html
             and "function updateCpuMonitor(data)" in html
+            and 'id="cpuInstruction" class="cpu-instruction"' in html
+            and "data.instruction || {}" in html
+            and 'id="deviceToggle"' not in html
         ),
         "powerControlsUseFirmwareKeyPath": (
             'data-matrix="4:7" data-min-hold-ms="900">Power' in html
-            and 'pressInputSource(source, "4:7");' in html
-            and "finishReleaseInputSource(source), 900" in html
+            and 'pressMatrix(matrix, `pointer:${event.pointerId}:${matrix}`);' in html
+            and 'releaseInputSource(`pointer:${event.pointerId}:${matrix}`, minHoldMs);' in html
             and 'screen.style.opacity = currentDeviceState.powered' not in html
-            and "电源状态由固件控制" in html
         ),
         "cpuMonitorStyledOnDesktop": (
             cpu_monitor_is_global
@@ -1795,8 +1820,10 @@ def check_screen_preview_layout_contract():
             'data-signal="run"' in html
             and 'data-signal="peripheral"' in html
             and 'data-signal="audio"' in html
-            and "let cpuRateSamples = [];" in html
-            and "drawCpuScope(stepsPerSecond);" in html
+            and 'id="cpuLiveBus"' in html
+            and 'id="cpuLiveFetch"' in html
+            and "metrics.busAccessesPerSec" in html
+            and "metrics.busFetchesPerSec" in html
             and "executedSteps || 0)) % cpuPipelineStages.length" not in html
         ),
         "keyboardAddressesOnlyInDiagnostics": (
@@ -1808,8 +1835,13 @@ def check_screen_preview_layout_contract():
         "audioUsesLowLatencyFormatAwareDecode": (
             "const audioDecodeQuietMsByKind = Object.freeze({ 1: 260, 2: 180, 3: 500, 4: 180, 5: 180 });" in html
             and "function audioDecodeQuietMs(kind = audioKind)" in html
-            and "function appendWavPcmStream(bytes)" in html
+            and "const audioWavWholeStreamPlayback = true;" in html
             and "audioDecodeQuietMs() + audioDecodeRetryCount * 300" in html
+        ),
+        "audioWholeStreamProtectsContinuity": (
+            "audioDecodeChunks.length && audioKind" in html
+            and "decodeBufferedAudio();" in html
+            and "Number(audioKind || kind || 0) === 2 && audioWavWholeStreamPlayback" in html
         ),
         "physicalKeyboardMatrixCoverage": len(keymap_matrices) >= 55,
         "physicalKeyboardNoDuplicateCodes": not duplicate_keymap_codes,
@@ -2176,11 +2208,13 @@ def check_preview_server_contract():
             and 'parsed.path == "/api/live-status"' in text
             and 'send_host_command("host:status:on" if enabled else "host:status:off")' in text
         ),
-        "native2bppFrameTransport": (
+        "nativeFullGrayscaleFrameTransport": (
             'STDOUT_STREAM_MAGICS = (b"C3RF", b"C3P2", b"C3AU")' in text
             and 'frame_format = "gray2" if magic == b"C3P2" else "rgb24"' in text
             and "def packed_2bpp_to_rgb(data, width, height):" in text
-            and 'args.extend(["--live-lcdc-2bpp-stdout", str(cfg["lcdc_interval"])])' in text
+            and 'os.environ.get("DREAM9288T_RAW_RGB_FRAMES", "1")' in text
+            and 'frame_option = "--live-lcdc-rgb-stdout" if RAW_RGB_FRAME_ENABLED else "--live-lcdc-2bpp-stdout"' in text
+            and 'args.extend([frame_option, str(cfg["lcdc_interval"])])' in text
         ),
         "nativeJitEnabledByDefault": (
             'JIT_ENABLED = os.environ.get("DREAM9288T_JIT", "1")' in text
@@ -2196,6 +2230,25 @@ def check_preview_server_contract():
             and "def stop_server_when_app_closes(httpd, app_process):" in text
             and "httpd.shutdown()" in text
             and 'app_group.add_argument("--no-app-window"' in text
+        ),
+        "standaloneFat16ManagerServer": (
+            'parser.add_argument("--files-only", action="store_true"' in text
+            and 'parser.add_argument("--nand", default=""' in text
+            and 'parsed.path == "/api/files/shutdown" and FILES_ONLY' in text
+            and 'query = "files=1&standaloneFiles=1&app=1" if FILES_ONLY' in text
+            and '"FilesProfile" if FILES_ONLY else "WebViewProfile"' in text
+            and '"Local\\\\Dream9288T.Files" if FILES_ONLY' in text
+            and "if app_process is not None and not FILES_ONLY:" in text
+            and "if not FILES_ONLY:\n        prepare_preview_nand()" in text
+            and "if not FILES_ONLY:\n            stop_emulator()" in text
+        ),
+        "macosAppLifecycle": (
+            'sys.platform == "darwin"' in text
+            and 'Path.home() / "Library" / "Application Support" / "Dream9288T"' in text
+            and 'import fcntl' in text
+            and 'webview.create_window("Dream9288T", app_url' in text
+            and "webview.start()" in text
+            and 'BUNDLE_DIR / ("c33emu.exe" if os.name == "nt" else "c33emu")' in text
         ),
     }
     missing = [name for name, ok in checks.items() if not ok]
@@ -2231,7 +2284,7 @@ def check_cli_input_contract():
         ),
         "liveInputOneShotKeyHoldWallClock": (
             "std::uint64_t release_us = 0;" in text
-            and "constexpr std::uint64_t kKeyMinHoldUs = 100000ull;" in text
+            and "constexpr std::uint64_t kKeyMinHoldUs = 35000ull;" in text
             and "constexpr std::uint64_t kKeyMaxHoldUs = 4000000ull;" in text
             and "state.key_latch.scan_seen" in text
             and "state.key_latch.force_release_us" in text
@@ -2260,11 +2313,10 @@ def check_cli_input_contract():
             and "state.pc = 0x020f73e8u;" in text
             and "9288t-date-change-boot-dialog-skipped" in text
         ),
-        "bootDateDialogCompletesWithoutLegacyReset": (
-            "resume_9288t_date_prompt_state_valid" in text
-            and "pc < 0x00000100u" in text
-            and "cpu.state().pc = 0x020f73e8u;" in text
-            and "9288t-date-change-dialog-completed" in text
+        "bootDateDialogHasNoImplicitStateReplay": (
+            "resume_9288t_date_prompt_state_valid" not in text
+            and "9288t-date-change-dialog-completed" not in text
+            and "if (!options.suppress_9288t_boot_dialogs" not in text
         ),
         "liveInputSupportsGracefulHostShutdown": (
             "std::atomic_bool shutdown_requested{false};" in text
@@ -2274,7 +2326,9 @@ def check_cli_input_contract():
         ),
         "interactiveHotPathUsesBatchedSampling": (
             "kCpuProfileSampleMask = 0x3ffu" in text
-            and "kLiveOutputPollMask = 0x1ffu" in text
+            and "kLiveOutputPollIntervalSteps = 512ull" in text
+            and "executed_steps < live_output_next_poll_step" in text
+            and "poll_live_outputs()" in text
             and "if (sample_cpu_step)" in text
             and "kInteractiveLiveStatusMinInterval = std::chrono::milliseconds(500)" in text
         ),
@@ -2293,6 +2347,26 @@ def check_cli_input_contract():
             and "header[2] = 'P';" in text
             and "header[3] = '2';" in text
             and "dump.raw_2bpp_stdout" in text
+        ),
+        "runtimePreservesFirmwareLcdcPixelMode": (
+            "void refresh_configured_lcdc_geometry" in text
+            and "refresh_configured_lcdc_geometry(bus, options);" in text
+            and "force_configured_lcdc(bus, options);" in text
+        ),
+        "cliPacksVariableGrayscaleLcdcModes": (
+            "bpp != 1u && bpp != 2u && bpp != 4u && bpp != 8u" in text
+            and "packed grayscale stdout requires a grayscale 1/2/4/8bpp LCDC mode" in text
+            and "source_pixel / 2ull" in text
+            and "source_pixel / 8ull" in text
+        ),
+        "cliEmitsRealCpuTelemetryWithoutDiskWrites": (
+            'arg == "--live-cpu-telemetry-stdout"' in text
+            and "bool write_cpu_telemetry_stdout" in text
+            and "header[2] = 'T';" in text
+            and "header[3] = 'M';" in text
+            and "const auto opcode = bus.read16(state.pc" in text
+            and "const auto disasm = c33::disassemble_basic(opcode);" in text
+            and "kInteractiveCpuTelemetryInterval = std::chrono::milliseconds(50)" in text
         ),
         "cliHasConservativeX64Jit": (
             'arg == "--jit"' in text
@@ -2314,6 +2388,79 @@ def check_cli_input_contract():
         "path": str(main_path),
         **checks,
     }
+
+
+def check_native_windows_contract():
+    main_path = Path(__file__).resolve().parents[2] / "src" / "win32" / "main.cpp"
+    text = main_path.read_text(encoding="utf-8")
+    checks = {
+        "statusShowsOnlyFrameRateByDefault": (
+            'running << std::fixed << std::setprecision(1) << fps << L" FPS";' in text
+            and 'L"原生 Windows · "' not in text
+        ),
+        "lcdUsesPersistentDoubleBuffer": (
+            "HDC g_back_buffer_dc = nullptr;" in text
+            and "bool ensure_back_buffer(HDC reference, int width, int height)" in text
+            and "CreateCompatibleBitmap(reference, width, height)" in text
+            and "const auto dc = buffered ? g_back_buffer_dc : window_dc;" in text
+            and "BitBlt(window_dc, paint.rcPaint.left, paint.rcPaint.top," in text
+            and "destroy_back_buffer();\n    g_window = nullptr;" in text
+        ),
+        "liveFramesDoNotInvalidateKeyboard": (
+            "void invalidate_live_regions(HWND window)" in text
+            and "case kFrameMessage:\n    invalidate_live_regions(window);" in text
+            and "WS_CLIPCHILDREN" in text
+        ),
+        "nativePreservesFullLcdcGrayscale": (
+            'std::memcmp(magic.data(), "C3RF", 4) == 0' in text
+            and 'std::memcmp(magic.data(), "C3P2", 4) == 0' in text
+            and 'L" --live-lcdc-rgb-stdout 25000 --live-vs1003-audio-stdout"' in text
+        ),
+        "pronunciationUsesOneCompletePcmBuffer": (
+            "submit it as one hardware buffer at the generation boundary" in text
+            and "if (!finish || g_wave_out == nullptr || g_wave_format.nBlockAlign == 0) return;" in text
+            and "feed_wave_pcm_locked(nullptr, 0, true);" in text
+            and "kStartupBufferMs" not in text
+        ),
+        "cpuMonitorUsesRealInstructionTelemetry": (
+            "RECT panel{40, 425, client.right - 40, 505};" in text
+            and 'L"EPSON S1C33L05  /  CORE TELEMETRY"' in text
+            and 'std::memcmp(magic.data(), "C3TM", 4)' in text
+            and 'L"PC " << std::setw(8) << telemetry.pc' in text
+            and 'telemetry.disasm' in text
+            and 'L"STEP / S"' in text
+            and 'L"BUS / S"' in text
+            and "graph_pen" not in text
+        ),
+        "diagnosticsExposeKeyboardAddressesOnlyWhenEnabled": (
+            'button.diagnostic_label = L"R" + std::to_wstring(row)' in text
+            and "keyboard_button != nullptr && g_diagnostics_visible" in text
+            and 'DrawTextW(item.hDC, keyboard_button->diagnostic_label.c_str()' in text
+        ),
+        "hostKeyboardPretranslationMapsEditingAndNavigation": (
+            "bool handle_host_keyboard_message(const MSG &message)" in text
+            and "if (handle_host_keyboard_message(message))" in text
+            and "{VK_SPACE,0,2},{VK_RETURN,5,4},{VK_BACK,1,4},{VK_DELETE,1,4}" in text
+            and "{VK_PRIOR,3,5},{VK_NEXT,7,5}" in text
+            and "else send_key6(4, 35);" in text
+        ),
+        "nativeFat16ManagerDoesNotLaunchBrowser": (
+            'constexpr wchar_t kFilesClass[] = L"Dream9288T.Native.Files";' in text
+            and 'CreateWindowExW(WS_EX_APPWINDOW, kFilesClass' in text
+            and 'L"--native-fs-op list --fs-path "' in text
+            and 'L" --app-window"' not in text
+            and 'ShellExecuteW' not in text
+        ),
+        "unusedDeviceButtonRemoved": (
+            'L"设备"' not in text
+            and "kUtilityDevice" not in text
+            and "std::array<HWND, 4> g_utility_buttons" in text
+        ),
+    }
+    missing = [name for name, ok in checks.items() if not ok]
+    if missing:
+        raise CheckFailure(f"native Windows contract failed: {', '.join(missing)}")
+    return {"path": str(main_path), **checks}
 
 
 def check_standalone_preview(base_url):
@@ -2414,6 +2561,7 @@ def check_baseline(base_url):
     fat16_safety_contract = check_fat16_case_and_mp3_safety_contract()
     server_contract = check_preview_server_contract()
     cli_input_contract = check_cli_input_contract()
+    native_windows_contract = check_native_windows_contract()
     cache_headers = check_no_store_headers(base_url)
     legacy_entry_redirects = check_interactive_legacy_entry_redirects(base_url)
     touch_reserved_disabled = check_interactive_touch_reserved_disabled(base_url)
@@ -2542,6 +2690,7 @@ def check_baseline(base_url):
         "fat16CaseAndMp3SafetyContract": fat16_safety_contract,
         "serverContract": server_contract,
         "cliInputContract": cli_input_contract,
+        "nativeWindowsContract": native_windows_contract,
         "cacheHeaders": cache_headers,
         "legacyEntryRedirects": legacy_entry_redirects,
         "touchReservedDisabled": touch_reserved_disabled,

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Dream9288T Preview</title>
+  <title>Dream9288T Preview2</title>
   <style>
     :root {
       color-scheme: light;
@@ -497,6 +497,41 @@
       display: grid;
     }
 
+    body.standalone-files > header,
+    body.standalone-files > main,
+    body.standalone-files .file-manager-scrim,
+    body.standalone-files .preview-session-warning {
+      display: none !important;
+    }
+
+    body.standalone-files .file-manager {
+      inset: 0;
+      width: 100vw;
+      border: 0;
+      box-shadow: none;
+      background:
+        radial-gradient(circle at 12% 0%, rgb(255 255 255 / 92%), transparent 34%),
+        #eef0ea;
+    }
+
+    body.standalone-files .file-manager-head {
+      min-height: 54px;
+      padding-inline: clamp(16px, 4vw, 56px);
+      border-bottom-color: #c7ccc0;
+    }
+
+    body.standalone-files .file-toolbar,
+    body.standalone-files .file-breadcrumb,
+    body.standalone-files .file-capacity {
+      padding-inline: clamp(16px, 4vw, 56px);
+    }
+
+    body.standalone-files .file-drop-zone {
+      margin: 14px clamp(16px, 4vw, 56px);
+      border-style: solid;
+      box-shadow: 0 10px 30px rgb(34 40 30 / 8%);
+    }
+
     .file-manager-head,
     .file-toolbar,
     .file-capacity {
@@ -529,6 +564,92 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+
+    .about-overlay {
+      position: fixed;
+      z-index: 100;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 28px clamp(24px, 7vw, 76px);
+      background: #e9ebe4;
+    }
+
+    .about-overlay[hidden] { display: none; }
+
+    .about-card {
+      width: min(930px, 100%);
+      max-height: 100%;
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      overflow: hidden;
+      border: 1px solid #a4ab9e;
+      border-radius: 14px;
+      background: #f7f8f4;
+      box-shadow: 0 5px 0 #cfd3cb;
+    }
+
+    .about-card-header {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 14px 26px 10px;
+      color: #60685b;
+      font-size: 12px;
+      letter-spacing: 0.04em;
+    }
+
+    .about-card-header button {
+      min-width: 78px;
+      min-height: 34px;
+      margin-left: auto;
+      border: 1px solid #899184;
+      border-radius: 7px;
+      background: #e1e5dc;
+      color: #282d25;
+      font: inherit;
+      font-size: 13px;
+      letter-spacing: normal;
+    }
+
+    .about-copy {
+      min-height: 0;
+      overflow-y: auto;
+      padding: 2px 36px 30px;
+      color: #363c32;
+      font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif;
+      font-size: 15px;
+      line-height: 1.72;
+      scrollbar-color: #9da596 #e4e7df;
+      scrollbar-width: thin;
+    }
+
+    .about-copy h2 {
+      margin: 8px 0 14px;
+      color: #1a1e18;
+      font-size: 25px;
+      line-height: 1.35;
+    }
+
+    .about-copy h3 {
+      margin: 24px 0 10px;
+      color: #222820;
+      font-size: 18px;
+    }
+
+    .about-copy p {
+      margin: 0;
+      text-indent: 2em;
+    }
+
+    .about-signature {
+      margin-top: 20px;
+      color: #62695d;
+      line-height: 1.55;
+      text-align: right;
+    }
+
+    .about-signature span { display: block; }
 
     .file-toolbar {
       flex-wrap: wrap;
@@ -704,33 +825,7 @@
       background: #4c9a68;
     }
 
-    .device-panel {
-      position: fixed;
-      z-index: 30;
-      top: 54px;
-      right: 12px;
-      width: min(310px, calc(100vw - 24px));
-      display: none;
-      gap: 12px;
-      padding: 14px;
-      border: 1px solid #c9cdc2;
-      border-radius: 10px;
-      background: rgba(249, 250, 246, 0.98);
-      box-shadow: 0 12px 32px rgba(30, 36, 28, 0.22);
-    }
-
-    .device-panel.open { display: grid; }
-    .device-panel > label {
-      display: grid;
-      grid-template-columns: 48px minmax(0, 1fr) 42px;
-      align-items: center;
-      gap: 8px;
-      font-size: 13px;
-    }
-    .device-switches { display: flex; flex-wrap: wrap; gap: 8px; }
-    .device-switches label { display: flex; align-items: center; gap: 4px; font-size: 13px; }
-    .device-panel button.active { background: #315f43; color: white; }
-    .device-summary { font-size: 12px; color: #5a6258; }
+    .audio-summary { font-size: 12px; color: #5a6258; }
 
     @media (max-width: 880px) {
       header {
@@ -768,6 +863,9 @@
       .viewport {
         padding: 12px;
       }
+
+      .about-overlay { padding: 14px; }
+      .about-copy { padding: 2px 22px 24px; }
 
       .screen-wrap {
         width: 480px;
@@ -871,16 +969,42 @@
       box-shadow: inset 0 0 0 1px rgb(255 255 255 / 18%);
     }
 
-    #cpuScope {
-      width: 100%;
+    .cpu-data-grid {
       height: 48px;
-      display: block;
-      border: 1px solid #777c72;
-      background: #30342f;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-rows: repeat(2, minmax(0, 1fr));
+      gap: 3px;
+    }
+
+    .cpu-data-cell {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      padding: 2px 5px;
+      overflow: hidden;
+      border: 1px solid #999e94;
+      border-radius: 3px;
+      background: rgb(239 241 235 / 58%);
+      color: #666b62;
+      font-size: 8px;
+      letter-spacing: 0.04em;
+    }
+
+    .cpu-data-cell b {
+      overflow: hidden;
+      color: #171a16;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .cpu-registers,
-    .cpu-hotspots {
+    .cpu-instruction {
       overflow: hidden;
       color: #343832;
       font-size: 10px;
@@ -905,6 +1029,14 @@
     .cpu-registers .changed {
       color: #080908;
       background: #bfc2ba;
+    }
+
+    .cpu-instruction {
+      padding: 3px 6px;
+      border-radius: 3px;
+      background: #555a52;
+      color: #f0f2ed;
+      letter-spacing: 0.02em;
     }
 
     .preview-session-warning {
@@ -1038,28 +1170,40 @@
 <body>
   <header>
     <div class="brand">
-      <h1>Dream9288T Preview</h1>
+      <h1>Dream9288T Preview2</h1>
     </div>
     <div class="header-actions">
       <button id="fileManagerToggle" class="utility-button" type="button">Files</button>
-      <button id="deviceToggle" class="utility-button" type="button">Device</button>
       <button id="diagnosticsToggle" class="utility-button" type="button">Diagnostics</button>
       <button id="cpuMonitorToggle" class="utility-button" type="button" aria-pressed="false" title="Show a compact real-time CPU activity view">CPU View</button>
+      <button id="aboutToggle" class="utility-button" type="button" aria-pressed="false">About</button>
       <div id="status">Waiting</div>
     </div>
   </header>
-  <section id="devicePanel" class="device-panel" aria-hidden="true" aria-label="Device power controls">
-    <div class="device-switches">
-      <button id="devicePower" type="button">电源键</button>
-      <button id="deviceLight" type="button">灯光</button>
-      <label><input id="deviceCharging" type="checkbox">充电</label>
-      <label><input id="deviceExternalPower" type="checkbox">外接电源</label>
-    </div>
-    <label>背光<input id="deviceBrightness" type="range" min="10" max="150" value="100"><output id="deviceBrightnessValue">100%</output></label>
-    <label>电池<input id="deviceBattery" type="range" min="0" max="100" value="100"><output id="deviceBatteryValue">100%</output></label>
-    <label>音量<input id="audioVolume" type="range" min="0" max="100" value="100"><output id="audioVolumeValue">100%</output></label>
-    <div id="audioProgress" class="device-summary">播放进度 0:00 / 0:00</div>
-    <div id="deviceSummary" class="device-summary">读取设备状态…</div>
+  <section id="aboutOverlay" class="about-overlay" role="dialog" aria-modal="true"
+           aria-labelledby="aboutTitle" hidden>
+    <article class="about-card">
+      <div class="about-card-header">
+        <span>ABOUT · DREAM9288T PREVIEW2</span>
+        <button id="aboutClose" type="button">返回</button>
+      </div>
+      <div class="about-copy">
+        <h2 id="aboutTitle">写给每一位打开 Dream9288T 的人</h2>
+        <p>如果你正在读这段话，说明一台属于旧时光的 9288T，又一次亮了起来。上初中的时候，我的父母去北京看病。那时家里并不宽裕，他们还是花掉了一个多月的工资，为我买下了这台 9288T 电子辞典，只希望我能好好学习。对别人来说，它也许只是一件已经淘汰的电子产品；对我来说，它却保存着父母的期望、少年时代的好奇，以及一个普通家庭毫无保留的爱。那些查过的单词、听过的发音、按下去略显生硬的键盘，都成了无法替代的记忆。</p>
+        <p>很多年以后，我开始尝试让它重新运行起来。为此，我研究 S1C33L05 处理器、NAND、FAT16 文件系统、液晶控制器、键盘矩阵和语音芯片，一点点还原它当年的启动、显示、输入、文件和发音过程。我想保存的不只是一台机器的外观，而是它真正运行时的灵魂。我决定开发 Dream9288T，只是想让一份珍贵的记忆不必随着硬件老化而消失，也向那个物质并不充裕、却依然愿意把最好的东西留给孩子的年代致敬。</p>
+        <p>感谢每一位打开它、使用它、帮助它变得更完整的人。愿这块重新亮起的液晶屏，也能唤起你生命中某件舍不得忘记的小东西。谨以此项目，感谢我的父母，献给我们的少年时代，也献给所有曾被爱认真托举过的人。</p>
+
+        <h3>关于项目的使用与发布</h3>
+        <p>Dream9288T 是一个源于个人记忆、技术研究与设备保存目的的免费非商业项目。我希望它始终保持纯粹，不被制作成收费软件，也不希望任何人在二次打包中加入广告、推广、捆绑组件或其他与项目无关的内容。出于对 BBK 原作、相关权利以及项目长期维护的尊重，我暂不向公众开放本项目源代码。</p>
+        <p>我欢迎个人免费使用、体验与非商业分享，也请保留项目名称和开发者信息。请不要通过逆向本项目，制作删改署名、夹带其他内容、收费分发或用于商业发布的二次版本。</p>
+        <p>如果未来出现以本项目为基础的逆向修改、夹带内容、二次商业打包或收费分发，为了避免项目被误解、滥用或偏离最初的纪念意义，我将遗憾地永久停止后续公开版本的更新与发布。我更愿意把这段说明看作一份温和的约定：愿这份由记忆和爱出发的作品，也一直以免费、干净和真诚的方式被保存与传递。</p>
+        <div class="about-signature">
+          <span>Gary.Lee</span>
+          <span><time datetime="2026-07-15">2026 年 7 月 15 日</time></span>
+          <span>Developed by 钳工、GaryLee</span>
+        </div>
+      </div>
+    </article>
   </section>
   <main id="app" tabindex="0">
     <section class="viewport">
@@ -1086,9 +1230,16 @@
           </div>
         </div>
         <div class="cpu-monitor-trace">
-          <canvas id="cpuScope" width="420" height="54" aria-label="Emulator throughput history"></canvas>
+          <div class="cpu-data-grid" aria-label="Live emulator telemetry">
+            <span class="cpu-data-cell">BUS <b id="cpuLiveBus">-</b></span>
+            <span class="cpu-data-cell">FETCH <b id="cpuLiveFetch">-</b></span>
+            <span class="cpu-data-cell">READ <b id="cpuLiveRead">-</b></span>
+            <span class="cpu-data-cell">WRITE <b id="cpuLiveWrite">-</b></span>
+            <span class="cpu-data-cell">LCD <b id="cpuLiveLcd">-</b></span>
+            <span class="cpu-data-cell">AUDIO <b id="cpuLiveAudio">-</b></span>
+          </div>
           <div id="cpuRegisters" class="cpu-registers">R0-R7 -</div>
-          <div id="cpuHotspots" class="cpu-hotspots">HOTSPOT -</div>
+          <div id="cpuInstruction" class="cpu-instruction">PC --------  OP ----  waiting for core data</div>
         </div>
       </section>
       <div class="keyboard-zone">
@@ -1231,6 +1382,12 @@
         <div>UART GBK</div>
         <pre id="uartText">-</pre>
       </div>
+      <label>
+        Audio volume
+        <input id="audioVolume" type="range" min="0" max="100" value="100">
+        <output id="audioVolumeValue">100%</output>
+      </label>
+      <div id="audioProgress" class="audio-summary">播放进度 0:00 / 0:00</div>
       <div class="row">
         <button id="pauseButton" type="button">Pause</button>
         <button id="refreshButton" type="button">Refresh</button>
@@ -1298,6 +1455,9 @@
     const fileCapacityText = document.getElementById("fileCapacityText");
     const diagnosticsToggle = document.getElementById("diagnosticsToggle");
     const cpuMonitorToggle = document.getElementById("cpuMonitorToggle");
+    const aboutToggle = document.getElementById("aboutToggle");
+    const aboutOverlay = document.getElementById("aboutOverlay");
+    const aboutClose = document.getElementById("aboutClose");
     const cpuMonitor = document.getElementById("cpuMonitor");
     const cpuLivePc = document.getElementById("cpuLivePc");
     const cpuLivePsr = document.getElementById("cpuLivePsr");
@@ -1306,21 +1466,14 @@
     const cpuLiveSteps = document.getElementById("cpuLiveSteps");
     const cpuLiveFrame = document.getElementById("cpuLiveFrame");
     const cpuPipelineStages = Array.from(document.querySelectorAll("#cpuPipeline span"));
-    const cpuScope = document.getElementById("cpuScope");
-    const cpuScopeCtx = cpuScope.getContext("2d");
+    const cpuLiveBus = document.getElementById("cpuLiveBus");
+    const cpuLiveFetch = document.getElementById("cpuLiveFetch");
+    const cpuLiveRead = document.getElementById("cpuLiveRead");
+    const cpuLiveWrite = document.getElementById("cpuLiveWrite");
+    const cpuLiveLcd = document.getElementById("cpuLiveLcd");
+    const cpuLiveAudio = document.getElementById("cpuLiveAudio");
     const cpuRegisters = document.getElementById("cpuRegisters");
-    const cpuHotspots = document.getElementById("cpuHotspots");
-    const deviceToggle = document.getElementById("deviceToggle");
-    const devicePanel = document.getElementById("devicePanel");
-    const devicePower = document.getElementById("devicePower");
-    const deviceLight = document.getElementById("deviceLight");
-    const deviceCharging = document.getElementById("deviceCharging");
-    const deviceExternalPower = document.getElementById("deviceExternalPower");
-    const deviceBrightness = document.getElementById("deviceBrightness");
-    const deviceBrightnessValue = document.getElementById("deviceBrightnessValue");
-    const deviceBattery = document.getElementById("deviceBattery");
-    const deviceBatteryValue = document.getElementById("deviceBatteryValue");
-    const deviceSummary = document.getElementById("deviceSummary");
+    const cpuInstruction = document.getElementById("cpuInstruction");
     const lightKey = document.getElementById("lightKey");
     const audioVolume = document.getElementById("audioVolume");
     const audioVolumeValue = document.getElementById("audioVolumeValue");
@@ -1379,7 +1532,6 @@
     let previewWindowActive = true;
     let diagnosticsVisible = false;
     let cpuMonitorVisible = false;
-    let cpuRateSamples = [];
     let cpuLastRegisters = [];
     let cpuLastInputStampCount = null;
     let cpuLastAudioByteCount = null;
@@ -1447,14 +1599,24 @@
     let audioWavCarry = new Uint8Array(0);
     let audioWavNextStartTime = 0;
     let audioWavStarted = false;
+    let audioWavRebufferCount = 0;
+    let audioStreamEnded = false;
     const activeAudioSources = new Set();
     const browserAudioParam = (new URLSearchParams(window.location.search).get("browserAudio") || "").trim().toLowerCase();
     const browserVs1003AudioEnabled = ["1", "true", "yes", "on"].includes(browserAudioParam);
-    // PCM WAV pronunciation is streamed as it arrives. Compressed formats
-    // still need a short quiet window before decode, but must not inherit the
-    // old fixed 2.2 second delay.
+    // PCM pronunciation arrives in firmware-driven bursts.  Keep a whole
+    // generation in memory and decode it once so no browser scheduling gap can
+    // interrupt the utterance.  Compressed formats retain their quiet window.
+    const audioWavWholeStreamPlayback = true;
     const audioDecodeQuietMsByKind = Object.freeze({ 1: 260, 2: 180, 3: 500, 4: 180, 5: 180 });
     const audioDecodeFallbackQuietMs = 260;
+    // Firmware SDI output is bursty while NAND work is running.  Preserve a
+    // continuous pronunciation instead of trading sound quality for an
+    // aggressive first-sample time.
+    const audioWavInitialBufferSeconds = 0.32;
+    const audioWavRebufferSeconds = 0.18;
+    const audioWavScheduleLeadSeconds = 0.08;
+    const audioWavUnderflowGuardSeconds = 0.03;
     const schedulerTickMs = 100;
     const minMetricsRefreshMs = 250;
     const minUartRefreshMs = 1000;
@@ -1464,8 +1626,8 @@
     const releaseTimers = new Map();
     const keyDownAt = new Map();
     const frameSocketLateGapMs = 25;
-    const pointerMinHoldMs = 50;
-    const keyPulseHoldMs = 100;
+    const pointerMinHoldMs = 35;
+    const keyPulseHoldMs = 35;
     const keyPulsePersistMs = 160;
     const activeInputResendMs = 80;
     const keyMap = new Map([
@@ -2162,6 +2324,13 @@
         audioElementCurrentTime: Number(audioElement.currentTime.toFixed(3)),
         usingMediaSource: audioUsingMediaSource,
         playbackBackend: audioPlaybackBackend,
+        wavBufferedAhead: audioContext
+          ? Number(Math.max(0, audioWavNextStartTime - audioContext.currentTime).toFixed(3))
+          : 0,
+        wavPendingBytes: audioWavCarry.byteLength,
+        wavRebufferCount: audioWavRebufferCount,
+        wavExpectedDataBytes: Number(audioWavFormat?.dataBytes || 0),
+        wavStreamEnded: audioStreamEnded,
         lastError: audioLastError,
         ignoredDecodeError: audioIgnoredDecodeError,
         decodeSucceededForGeneration: audioDecodeSucceededForGeneration,
@@ -2318,7 +2487,9 @@
       audioUnlocked = true;
       ensureAudioContext();
       if (audioContext && audioContext.state === "suspended") {
-        audioContext.resume().catch(() => {});
+        audioContext.resume()
+          .then(() => drainWavPcmCarry(true))
+          .catch(() => {});
       }
       if (audioElement.src) {
         audioElement.play()
@@ -2360,6 +2531,8 @@
       audioWavCarry = new Uint8Array(0);
       audioWavNextStartTime = 0;
       audioWavStarted = false;
+      audioWavRebufferCount = 0;
+      audioStreamEnded = false;
       if (audioMediaSource && audioMediaSource.readyState === "open") {
         try {
           audioMediaSource.endOfStream();
@@ -2547,6 +2720,7 @@
           };
         } else if (isData && format) {
           format.dataOffset = offset + 8;
+          format.dataBytes = chunkSize;
           const supported = format.encoding === 1 && (format.channels === 1 || format.channels === 2) &&
             (format.bits === 8 || format.bits === 16) && format.sampleRate >= 4000 && format.sampleRate <= 96000;
           return supported ? format : null;
@@ -2582,7 +2756,14 @@
       const source = context.createBufferSource();
       source.buffer = buffer;
       source.connect(audioGainNode || context.destination);
-      const startAt = Math.max(audioWavNextStartTime, context.currentTime + 0.025);
+      const hasSafeContinuation = audioWavStarted &&
+        audioWavNextStartTime >= context.currentTime + audioWavUnderflowGuardSeconds;
+      if (audioWavStarted && !hasSafeContinuation) {
+        audioWavRebufferCount += 1;
+      }
+      const startAt = hasSafeContinuation
+        ? audioWavNextStartTime
+        : context.currentTime + audioWavScheduleLeadSeconds;
       audioWavNextStartTime = startAt + buffer.duration;
       activeAudioSources.add(source);
       source.onended = () => {
@@ -2623,13 +2804,41 @@
         return;
       }
       const frameBytes = audioWavFormat.channels * (audioWavFormat.bits / 8);
+      const expectedDataBytes = Number(audioWavFormat.dataBytes || 0);
+      // Pronunciation PCM is emitted in bursts separated by long firmware-side
+      // work. Starting from the first burst inevitably underruns. A normal WAV
+      // can be released when its declared data payload is complete; the 9288T
+      // voice player writes a zero-length data chunk, so its only authoritative
+      // completion signal is the explicit VS1003 generation boundary.
+      if ((expectedDataBytes > 0 && audioWavCarry.byteLength < expectedDataBytes) ||
+          (expectedDataBytes === 0 && !audioStreamEnded)) {
+        return;
+      }
       const safeLength = nextHeader > 0
         ? nextHeader
-        : Math.max(0, audioWavCarry.byteLength - (final ? 0 : 15));
+        : (expectedDataBytes > 0
+          ? expectedDataBytes
+          : Math.max(0, audioWavCarry.byteLength - (final ? 0 : 15)));
       const playableLength = Math.floor(safeLength / frameBytes) * frameBytes;
+      const context = ensureAudioContext();
+      const needsInitialBuffer = !audioWavStarted;
+      const needsRebuffer = audioWavStarted && context &&
+        audioWavNextStartTime < context.currentTime + audioWavUnderflowGuardSeconds;
+      const bufferSeconds = needsInitialBuffer
+        ? audioWavInitialBufferSeconds
+        : (needsRebuffer ? audioWavRebufferSeconds : 0);
+      const minimumBufferedBytes = Math.ceil(
+        audioWavFormat.sampleRate * frameBytes * bufferSeconds
+      );
+      if (!final && playableLength < minimumBufferedBytes) {
+        return;
+      }
       if (playableLength > 0) {
-        playWavPcmBytes(audioWavCarry.subarray(0, playableLength));
-        audioWavCarry = audioWavCarry.slice(playableLength);
+        const consumed = playWavPcmBytes(audioWavCarry.subarray(0, playableLength));
+        if (consumed <= 0) {
+          return;
+        }
+        audioWavCarry = audioWavCarry.slice(consumed);
       }
       if (nextHeader > 0 && playableLength === nextHeader) {
         drainWavPcmCarry(final);
@@ -2639,8 +2848,8 @@
     function appendWavPcmStream(bytes) {
       if (!audioWavStreaming) {
         const format = parsePcmWavHeader(bytes);
-        const context = ensureAudioContext();
-        if (!format || !context || context.state !== "running") {
+        ensureAudioContext();
+        if (!format) {
           return false;
         }
         audioWavStreaming = true;
@@ -2765,7 +2974,9 @@
     function decodeBufferedAudio() {
       audioDecodeTimer = 0;
       if (audioWavStreaming) {
-        drainWavPcmCarry(true);
+        if (audioStreamEnded) {
+          drainWavPcmCarry(true);
+        }
         return;
       }
       if (!audioDecodeChunks.length) {
@@ -2854,6 +3065,22 @@
     function appendAudioChunk(generation, rawKind, buffer) {
       const bytes = new Uint8Array(buffer);
       if (!rawKind && bytes.byteLength <= 1) {
+        if (audioWavStreaming) {
+          audioStreamEnded = true;
+          drainWavPcmCarry(true);
+          audioGeneration = generation;
+          audioMetricBase = `WAV complete #${audioChunkCount} ${formatNumber(audioByteCount)}B`;
+          updateAudioMetric();
+          return;
+        }
+        if (audioDecodeChunks.length && audioKind) {
+          audioStreamEnded = true;
+          audioGeneration = generation;
+          audioMetricBase = `${audioKindName(audioKind)} complete #${audioChunkCount} ${formatNumber(audioByteCount)}B`;
+          updateAudioMetric();
+          decodeBufferedAudio();
+          return;
+        }
         resetAudioPipeline(generation, 0);
         audioMetricBase = `stream reset gen ${generation}`;
         updateAudioMetric();
@@ -2866,7 +3093,7 @@
         return;
       }
       const kind = sniffAudioKind(bytes, rawKind);
-      if (generation !== audioGeneration || (audioKind && kind && kind !== audioKind)) {
+      if (audioStreamEnded || generation !== audioGeneration || (audioKind && kind && kind !== audioKind)) {
         resetAudioPipeline(generation, kind);
       } else if (!audioKind && kind) {
         audioKind = kind;
@@ -2885,8 +3112,8 @@
         unlockAudioPlayback();
         return;
       }
-      if (Number(audioKind || kind || 0) === 2 && appendWavPcmStream(bytes)) {
-        scheduleDecodeAudio();
+      if (Number(audioKind || kind || 0) === 2 && audioWavWholeStreamPlayback) {
+        audioDecodeChunks.push(bytes);
         return;
       }
       audioDecodeChunks.push(bytes);
@@ -3012,56 +3239,6 @@
       }
     }
 
-    function drawCpuScope(rateValue) {
-      const value = Math.max(0, Number(rateValue) || 0);
-      if (Number.isFinite(value)) {
-        cpuRateSamples.push(value);
-        if (cpuRateSamples.length > 72) {
-          cpuRateSamples.shift();
-        }
-      }
-      const width = cpuScope.width;
-      const height = cpuScope.height;
-      cpuScopeCtx.clearRect(0, 0, width, height);
-      cpuScopeCtx.strokeStyle = "rgba(210, 214, 205, 0.13)";
-      cpuScopeCtx.lineWidth = 1;
-      for (let x = 0; x <= width; x += 42) {
-        cpuScopeCtx.beginPath();
-        cpuScopeCtx.moveTo(x, 0);
-        cpuScopeCtx.lineTo(x, height);
-        cpuScopeCtx.stroke();
-      }
-      for (let y = 0; y <= height; y += 18) {
-        cpuScopeCtx.beginPath();
-        cpuScopeCtx.moveTo(0, y);
-        cpuScopeCtx.lineTo(width, y);
-        cpuScopeCtx.stroke();
-      }
-      if (cpuRateSamples.length < 2) {
-        return;
-      }
-      const minimum = Math.min(...cpuRateSamples);
-      const maximum = Math.max(...cpuRateSamples);
-      const range = Math.max(1, maximum - minimum);
-      cpuScopeCtx.beginPath();
-      cpuScopeCtx.strokeStyle = "#e3e6df";
-      cpuScopeCtx.shadowColor = "#ffffff";
-      cpuScopeCtx.shadowBlur = 3;
-      cpuScopeCtx.lineWidth = 1.5;
-      cpuRateSamples.forEach((sample, index) => {
-        const x = index * width / Math.max(1, cpuRateSamples.length - 1);
-        const y = height - 4 - (sample - minimum) * (height - 8) / range;
-        if (index === 0) {
-          cpuScopeCtx.moveTo(x, y);
-        } else {
-          cpuScopeCtx.lineTo(x, y);
-        }
-      });
-      cpuScopeCtx.stroke();
-      cpuScopeCtx.shadowBlur = 0;
-      cpuScope.title = `Emulator throughput ${formatRate(value, " step/s")} (range ${formatRate(minimum, "")}–${formatRate(maximum, "")})`;
-    }
-
     function updateCpuMonitor(data) {
       if (!cpuMonitorVisible || !data) {
         return;
@@ -3090,7 +3267,12 @@
       cpuPipelineStages.forEach(stage => stage.classList.toggle("active", Boolean(activity[stage.dataset.signal])));
       cpuLastInputStampCount = inputStampCount;
       cpuLastAudioByteCount = audioByteCount;
-      drawCpuScope(stepsPerSecond);
+      setText(cpuLiveBus, formatRate(Number(metrics.busAccessesPerSec || 0), "/s"));
+      setText(cpuLiveFetch, formatRate(Number(metrics.busFetchesPerSec || 0), "/s"));
+      setText(cpuLiveRead, formatRate(Number(metrics.busReadsPerSec || 0), "/s"));
+      setText(cpuLiveWrite, formatRate(Number(metrics.busWritesPerSec || 0), "/s"));
+      setText(cpuLiveLcd, `${Number(metrics.lcdcFramesPerSec || 0).toFixed(1)} Hz`);
+      setText(cpuLiveAudio, `${formatNumber(audioByteCount)} B`);
 
       const registers = Array.isArray(data.regs) ? data.regs.slice(0, 8) : [];
       const registerNodes = registers.map((value, index) => {
@@ -3103,8 +3285,9 @@
       });
       cpuRegisters.replaceChildren(...registerNodes);
       cpuLastRegisters = registers;
-      const hotspots = String(metrics.pcHotspots || "-").split(",").slice(0, 4).join("  ");
-      setText(cpuHotspots, `HOTSPOT ${hotspots}`);
+      const instruction = data.instruction || {};
+      setText(cpuInstruction,
+        `PC ${String(data.pc || "--------")}  OP ${String(instruction.opcode || "----")}  ${String(instruction.disasm || "waiting for core data")}`);
     }
 
     function layoutRect(node) {
@@ -3984,6 +4167,13 @@
     }
 
     function handleKey(event, isDown) {
+      if (!aboutOverlay.hidden) {
+        if (isDown && (event.code === "Escape" || event.code === "Enter")) {
+          event.preventDefault();
+          setAboutVisible(false);
+        }
+        return;
+      }
       if (fileManagerVisible) {
         if (isDown && event.code === "Escape") {
           event.preventDefault();
@@ -4084,63 +4274,12 @@
       }
     }
 
-    let currentDeviceState = {
-      powered: true,
-      lightOn: true,
-      brightness: 100,
-      batteryPercent: 100,
-      charging: false,
-      externalPower: false
-    };
+    let hostLightOn = true;
 
-    function applyDeviceState(state) {
-      currentDeviceState = { ...currentDeviceState, ...state };
-      const visibleBrightness = currentDeviceState.lightOn ? currentDeviceState.brightness : 12;
-      screen.style.filter = `brightness(${visibleBrightness}%)`;
-      deviceLight.classList.toggle("active", currentDeviceState.lightOn);
-      lightKey.classList.toggle("active", currentDeviceState.lightOn);
-      deviceCharging.checked = currentDeviceState.charging;
-      deviceExternalPower.checked = currentDeviceState.externalPower;
-      deviceBrightness.value = String(currentDeviceState.brightness);
-      deviceBrightnessValue.textContent = `${currentDeviceState.brightness}%`;
-      deviceBattery.value = String(currentDeviceState.batteryPercent);
-      deviceBatteryValue.textContent = `${currentDeviceState.batteryPercent}%`;
-      const supply = currentDeviceState.externalPower ? "外接电源" : "电池";
-      const charge = currentDeviceState.charging ? "，充电中" : "";
-      deviceSummary.textContent = `${supply}${charge} · ${currentDeviceState.batteryPercent}% · 电源状态由固件控制`;
-    }
-
-    async function loadDeviceState() {
-      try {
-        applyDeviceState(await readApiJson(await fetch("/api/device/state", { cache: "no-store" })));
-      } catch (error) {
-        deviceSummary.textContent = `设备状态不可用：${error.message}`;
-      }
-    }
-
-    async function saveDeviceState(changes) {
-      applyDeviceState(changes);
-      try {
-        const body = new URLSearchParams();
-        for (const [key, value] of Object.entries(changes)) {
-          body.set(key, String(value));
-        }
-        applyDeviceState(await readApiJson(await fetch("/api/device/state", {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-          body
-        })));
-      } catch (error) {
-        deviceSummary.textContent = `保存失败：${error.message}`;
-      }
-    }
-
-    function setDevicePanelVisible(visible) {
-      devicePanel.classList.toggle("open", visible);
-      devicePanel.setAttribute("aria-hidden", visible ? "false" : "true");
-      if (visible) {
-        loadDeviceState();
-      }
+    function setHostLight(on) {
+      hostLightOn = Boolean(on);
+      screen.style.filter = hostLightOn ? "none" : "brightness(12%)";
+      lightKey.classList.toggle("active", hostLightOn);
     }
 
     function updateAudioVolume() {
@@ -4177,6 +4316,22 @@
     });
 
     const params = new URLSearchParams(window.location.search);
+    const standaloneFileManager = params.get("standaloneFiles") === "1";
+    let standaloneShutdownSent = false;
+    async function shutdownStandaloneFileManager() {
+      if (!standaloneFileManager || standaloneShutdownSent) {
+        return;
+      }
+      standaloneShutdownSent = true;
+      try {
+        await fetch("/api/files/shutdown", { method: "POST", keepalive: true });
+      } catch {
+      }
+    }
+    if (standaloneFileManager) {
+      document.body.classList.add("standalone-files");
+      window.addEventListener("pagehide", shutdownStandaloneFileManager);
+    }
     if (params.has("image")) {
       imagePath.value = params.get("image");
     }
@@ -4196,26 +4351,33 @@
       fileManagerVisible = true;
     }
 
+    function setAboutVisible(visible) {
+      aboutOverlay.hidden = !visible;
+      aboutToggle.setAttribute("aria-pressed", visible ? "true" : "false");
+      if (visible) {
+        aboutClose.focus();
+      } else {
+        aboutToggle.focus();
+      }
+    }
+
     diagnosticsToggle.addEventListener("click", () => setDiagnosticsVisible(!diagnosticsVisible));
     cpuMonitorToggle.addEventListener("click", () => setCpuMonitorVisible(!cpuMonitorVisible));
-    deviceToggle.addEventListener("click", () => setDevicePanelVisible(!devicePanel.classList.contains("open")));
-    devicePower.addEventListener("click", () => {
-      const source = `device:power:${Date.now()}`;
-      pressInputSource(source, "4:7");
-      setTimeout(() => finishReleaseInputSource(source), 900);
-      setDevicePanelVisible(false);
-    });
-    deviceLight.addEventListener("click", () => saveDeviceState({ lightOn: !currentDeviceState.lightOn }));
-    lightKey.addEventListener("click", () => saveDeviceState({ lightOn: !currentDeviceState.lightOn }));
-    deviceCharging.addEventListener("change", () => saveDeviceState({ charging: deviceCharging.checked }));
-    deviceExternalPower.addEventListener("change", () => saveDeviceState({ externalPower: deviceExternalPower.checked }));
-    deviceBrightness.addEventListener("input", () => applyDeviceState({ brightness: Number(deviceBrightness.value) }));
-    deviceBrightness.addEventListener("change", () => saveDeviceState({ brightness: Number(deviceBrightness.value) }));
-    deviceBattery.addEventListener("input", () => applyDeviceState({ batteryPercent: Number(deviceBattery.value) }));
-    deviceBattery.addEventListener("change", () => saveDeviceState({ batteryPercent: Number(deviceBattery.value) }));
+    aboutToggle.addEventListener("click", () => setAboutVisible(true));
+    aboutClose.addEventListener("click", () => setAboutVisible(false));
+    lightKey.addEventListener("click", () => setHostLight(!hostLightOn));
     audioVolume.addEventListener("input", updateAudioVolume);
     fileManagerToggle.addEventListener("click", () => setFileManagerVisible(!fileManagerVisible));
-    fileManagerClose.addEventListener("click", () => setFileManagerVisible(false));
+    fileManagerClose.addEventListener("click", async () => {
+      if (!standaloneFileManager) {
+        setFileManagerVisible(false);
+        return;
+      }
+      fileManagerClose.disabled = true;
+      fileManagerClose.textContent = "正在关闭…";
+      await shutdownStandaloneFileManager();
+      window.close();
+    });
     fileManagerScrim.addEventListener("click", () => setFileManagerVisible(false));
     fileUpButton.addEventListener("click", () => loadFat16Directory(parentFatPath(fileManagerPath)));
     fileRefreshButton.addEventListener("click", () => loadFat16Directory(fileManagerPath));
@@ -4326,15 +4488,21 @@
       }
     });
 
-    setDiagnosticsVisible(diagnosticsVisible);
-    setCpuMonitorVisible(cpuMonitorVisible);
-    setFileManagerVisible(fileManagerVisible);
-    loadDeviceState();
-    updateAudioVolume();
-    setInterval(updateAudioProgress, 250);
-    updateKeyUi();
-    claimPreviewSession();
-    app.focus();
+    if (standaloneFileManager) {
+      fileManagerVisible = true;
+      fileManagerClose.textContent = "关闭文件管理";
+      setFileManagerVisible(true);
+    } else {
+      setDiagnosticsVisible(diagnosticsVisible);
+      setCpuMonitorVisible(cpuMonitorVisible);
+      setFileManagerVisible(fileManagerVisible);
+      setHostLight(true);
+      updateAudioVolume();
+      setInterval(updateAudioProgress, 250);
+      updateKeyUi();
+      claimPreviewSession();
+      app.focus();
+    }
   </script>
 </body>
 </html>

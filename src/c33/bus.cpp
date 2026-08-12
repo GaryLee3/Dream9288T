@@ -47,6 +47,11 @@ constexpr std::uint8_t kClockTimerFactorMask = 0x02u;
 constexpr std::uint64_t kVs1003SdiWireByteClocks = 1152u;
 constexpr std::uint32_t k9288tLowStringCopyPcA = 0x000005e6u;
 constexpr std::uint32_t k9288tLowStringCopyPcB = 0x000007cau;
+// The low-RAM conversion helper stores its final NUL through a separate
+// epilogue instruction.  Treat it as part of the same bounded copy; otherwise
+// a long dictionary entry can preserve every payload byte yet still clear the
+// high byte of the caller's saved SDRAM return address.
+constexpr std::uint32_t k9288tLowStringCopyTerminatorPc = 0x0000087cu;
 constexpr std::uint32_t k9288tDictionaryStackCopySafeBytes = 0x000000b0u;
 constexpr std::uint32_t k9288tDictionaryStackCopyGuardBytes = 0x00000200u;
 constexpr std::uint32_t kAdResultLow = 0x00040240u;
@@ -187,7 +192,8 @@ bool stable_preview_clock_timer_enabled() {
 
 bool is_9288t_low_string_copy_pc(std::uint32_t pc) {
   const auto normalized = pc & 0x0ffffffeu;
-  return normalized == k9288tLowStringCopyPcA || normalized == k9288tLowStringCopyPcB;
+  return normalized == k9288tLowStringCopyPcA || normalized == k9288tLowStringCopyPcB ||
+         normalized == k9288tLowStringCopyTerminatorPc;
 }
 
 constexpr std::uint8_t kAdEnableAde = 0x04u;
@@ -3806,25 +3812,70 @@ void Bus::run_hsdma_channel(std::size_t channel) {
   }
 
   if (dual_address) {
-    std::uint32_t nand_preview_index = 0;
-    for (std::uint64_t unit = 0; unit < units; ++unit) {
-      for (std::uint32_t byte = 0; byte < width; ++byte) {
-        const auto value = read8(source + byte);
-        if (source + byte == kNandDataAddress) {
-          if (nand_preview_index == 0) {
-            last_hsdma_nand_effective_start_ = nand_effective_offset_;
-          }
-          if (nand_preview_index < last_hsdma_nand_bytes_.size()) {
-            last_hsdma_nand_bytes_[nand_preview_index] = value;
-          }
-          ++nand_preview_index;
-          last_hsdma_nand_offset_end_ = nand_read_offset_;
-          last_hsdma_nand_effective_end_ = nand_effective_offset_;
-        }
-        write8(dest + byte, value);
+    const auto bytes = units * width;
+    const auto source_offset = static_cast<std::uint64_t>(source) - kInternalVramBase;
+    const auto dest_offset = static_cast<std::uint64_t>(dest) - kInternalVramBase;
+    const bool source_in_vram = source >= kInternalVramBase && source_offset <= vram_.size() &&
+                                bytes <= vram_.size() - source_offset;
+    const bool dest_in_vram = dest >= kInternalVramBase && dest_offset <= vram_.size() &&
+                              bytes <= vram_.size() - dest_offset;
+    const bool forward_contiguous =
+        (source_inc_mode == 0x02u || source_inc_mode == 0x03u) &&
+        (dest_inc_mode == 0x02u || dest_inc_mode == 0x03u);
+    // The 9288T display driver copies a complete 9600-byte 2-bpp page from
+    // 0x003c2580 to 0x003c0000 on almost every repaint. Routing every byte
+    // through read8/write8 repeats region decoding and executable-page checks
+    // 19,200 times per repaint, which creates visible host-side stalls during
+    // keyboard-driven redraws. Pure, forward VRAM transfers have no device I/O
+    // side effects, so perform the same copy in bulk. Avoid the dest-inside-
+    // source overlap case because the original DMA loop has forward-copy
+    // semantics there, whereas memmove deliberately copies backwards.
+    const bool bulk_vram_copy =
+        forward_contiguous && source_in_vram && dest_in_vram &&
+        (dest <= source || static_cast<std::uint64_t>(dest) >= static_cast<std::uint64_t>(source) + bytes);
+    if (bulk_vram_copy) {
+      auto *const destination = vram_.data() + static_cast<std::size_t>(dest_offset);
+      const auto *const source_bytes = vram_.data() + static_cast<std::size_t>(source_offset);
+      std::memmove(destination, source_bytes, static_cast<std::size_t>(bytes));
+      note_executable_write(Region::Vram, static_cast<std::size_t>(dest_offset),
+                            static_cast<std::size_t>(bytes));
+      if (bus_access_observation_enabled_) {
+        bus_read8_count_ += bytes;
+        bus_write8_count_ += bytes;
+        bus_vram_access_count_ += bytes * 2u;
       }
-      source = advance(source, source_inc_mode, source_step);
-      dest = advance(dest, dest_inc_mode, dest_step);
+      vram_write_bytes_ += bytes;
+      vram_non_ff_write_bytes_ += static_cast<std::uint64_t>(
+          std::count_if(destination, destination + static_cast<std::size_t>(bytes),
+                        [](std::uint8_t value) { return value != 0xffu; }));
+      if (bytes != 0) {
+        last_vram_write_pc_ = current_pc_;
+        last_vram_write_address_ = dest + static_cast<std::uint32_t>(bytes - 1u);
+        last_vram_write_value_ = destination[static_cast<std::size_t>(bytes - 1u)];
+      }
+      source += static_cast<std::uint32_t>(bytes);
+      dest += static_cast<std::uint32_t>(bytes);
+    } else {
+      std::uint32_t nand_preview_index = 0;
+      for (std::uint64_t unit = 0; unit < units; ++unit) {
+        for (std::uint32_t byte = 0; byte < width; ++byte) {
+          const auto value = read8(source + byte);
+          if (source + byte == kNandDataAddress) {
+            if (nand_preview_index == 0) {
+              last_hsdma_nand_effective_start_ = nand_effective_offset_;
+            }
+            if (nand_preview_index < last_hsdma_nand_bytes_.size()) {
+              last_hsdma_nand_bytes_[nand_preview_index] = value;
+            }
+            ++nand_preview_index;
+            last_hsdma_nand_offset_end_ = nand_read_offset_;
+            last_hsdma_nand_effective_end_ = nand_effective_offset_;
+          }
+          write8(dest + byte, value);
+        }
+        source = advance(source, source_inc_mode, source_step);
+        dest = advance(dest, dest_inc_mode, dest_step);
+      }
     }
 
     write_reg16(base + 0x04, static_cast<std::uint16_t>(source & 0xffffu));

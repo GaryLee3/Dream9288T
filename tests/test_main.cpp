@@ -24,6 +24,18 @@ void expect(bool condition, const std::string &message) {
   }
 }
 
+void set_test_environment(const char *name, const char *value) {
+#ifdef _WIN32
+  _putenv_s(name, value == nullptr ? "" : value);
+#else
+  if (value == nullptr) {
+    unsetenv(name);
+  } else {
+    setenv(name, value, 1);
+  }
+#endif
+}
+
 void put16(std::vector<std::uint8_t> &rom, std::size_t offset, std::uint16_t value) {
   rom[offset] = static_cast<std::uint8_t>(value & 0xff);
   rom[offset + 1] = static_cast<std::uint8_t>((value >> 8) & 0xff);
@@ -3364,6 +3376,40 @@ void test_9288t_mp3_duration_field_uses_parsed_frames() {
          "9288T MP3 total duration stops changing when no more frames arrive");
 }
 
+void test_9288t_dictionary_copy_terminator_preserves_saved_return() {
+  const char *mode_value = std::getenv("C33_PREVIEW_MODE");
+  const char *profile_value = std::getenv("DREAM9288T_DEVICE_PROFILE");
+  const std::string saved_mode = mode_value == nullptr ? std::string{} : mode_value;
+  const std::string saved_profile = profile_value == nullptr ? std::string{} : profile_value;
+  const bool had_mode = mode_value != nullptr;
+  const bool had_profile = profile_value != nullptr;
+  set_test_environment("C33_PREVIEW_MODE", "interactive");
+  set_test_environment("DREAM9288T_DEVICE_PROFILE", "9288T");
+  c33::Bus bus;
+  set_test_environment("C33_PREVIEW_MODE", had_mode ? saved_mode.c_str() : nullptr);
+  set_test_environment("DREAM9288T_DEVICE_PROFILE", had_profile ? saved_profile.c_str() : nullptr);
+
+  bus.set_sdram_size(16u * 1024u * 1024u);
+  constexpr std::uint32_t kRomHelperSp = c33::Bus::kExternalSdramBase + 0x1000u;
+  constexpr std::uint32_t kGuardStart = kRomHelperSp + 0xb0u;
+  constexpr std::uint32_t kSavedReturn = 0x0215a750u;
+  bus.set_current_sp(kRomHelperSp);
+  bus.write8(kGuardStart - 1u, 0x5au);
+  bus.write32(kGuardStart, kSavedReturn);
+
+  bus.set_current_pc(0x0000087cu);
+  bus.write8(kGuardStart + 3u, 0x00u);
+  expect(bus.read32(kGuardStart) == kSavedReturn,
+         "9288T dictionary copy terminator cannot clear the saved SDRAM return address");
+  expect(bus.read8(kGuardStart - 1u) == 0u,
+         "9288T dictionary copy guard terminates the bounded local string");
+
+  bus.set_current_pc(0x00000900u);
+  bus.write8(kGuardStart + 3u, 0x00u);
+  expect(bus.read32(kGuardStart) == 0x0015a750u,
+         "9288T stack guard remains scoped to the identified low-RAM copy helper");
+}
+
 void test_vs1003_bus_bridge_sci_sdi_and_dreq() {
   c33::Bus bus;
 
@@ -3770,6 +3816,7 @@ int main() {
   test_vs1003_wram_and_additional_stream_identification();
   test_vs1003_bus_bridge_sci_sdi_and_dreq();
   test_9288t_mp3_duration_field_uses_parsed_frames();
+  test_9288t_dictionary_copy_terminator_preserves_saved_return();
   test_x64_baseline_jit_matches_interpreter();
   test_x64_baseline_jit_conditional_branch_matches_interpreter();
   test_x64_baseline_jit_memory_loads_match_interpreter();
