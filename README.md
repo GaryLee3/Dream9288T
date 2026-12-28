@@ -1,19 +1,42 @@
-# BBK 9288T C33 emulator workbench
+# Dream9288T
 
-[中文说明 / Chinese README](README.zh-CN.md)
+步步高 9288T 电子词典模拟器 · BBK 9288T electronic dictionary emulator · [English](#for-my-parents-with-love-in-every-line-of-code)
 
-Detailed bring-up notes:
+## 万行代码让童年重生，致敬父母沉默的爱
 
-- [9288T / Epson S1C33 emulator bring-up notes](docs/9288t-emulator-bringup.en.md)
-- [9288T keyboard matrix](docs/keyboard_matrix_9288T.md)
-- [9288T FAT16 user filesystem (Chinese)](docs/fat16-user-filesystem.zh-CN.md)
+上初中那年，父母去北京看病。那时家里并不宽裕，一台电子辞典要花掉他们一个多月的工资。他们还是把它买回来送给我，只希望我能好好学习。
 
-Current milestone: a portable Epson S1C33000 / C33 CPU interpreter with the
-documented GNU33 mnemonic set implemented and dynamically covered.
+但后来，我更多的是用它听 MP3、打《伏魔记》。
 
-This repository intentionally treats the CPU core as the first gate. LCD, NAND,
-audio, Android, and C33L05 peripheral emulation are follow-on work after the
-CPU/ELF coverage gate is green.
+多年后才明白，这是他们尽力托起的一份期待。
+
+为了让它重新运行，我写下了 4 万多行代码。我模拟了 S1C33L05 处理器及其指令系统，实现了 x64 JIT，加入了对 NAND 存储和 FAT16 文件系统的支持，还模拟了屏幕、键盘、触控、时钟、电源，以及固件与 VS1003 音频解码芯片之间的交互。
+
+当熟悉的黑白屏幕再次亮起，按下按键又听到它发音时，我仿佛也重新看见了那个年代、那段青春，再次感受到我们这些 80 后、90 后的父母那份沉默而厚重的爱。
+
+> 谨以 Dream9288T 项目，感谢我的父母，也送给当年那个还不懂事的自己。
+
+![模拟器运行截图，依次为开机画面、词典菜单、朗文双解、译星、万年历和娱乐菜单。Dream9288T emulator screenshots showing startup, dictionaries, Longman, translation, calendar and entertainment.](docs/images/dream9288t-screenshots.png)
+
+## For my parents, with love in every line of code
+
+The year I started middle school, my parents went to Beijing for medical treatment. Money was tight, and an electronic dictionary cost more than a month’s pay. They still brought one home for me, hoping I’d study hard.
+
+I ended up spending more time listening to MP3s and playing *Fu Mo Ji* (伏魔记).
+
+Only years later did I understand how much hope my parents had placed in me, and how much they’d given to help me live up to it.
+
+To bring that little machine back to life, I wrote over 40,000 lines of code. I emulated the S1C33L05 processor and its instruction set, built an x64 JIT compiler, and added support for NAND storage and the FAT16 file system. I also modeled the screen, keyboard, touch input, clock, power management and the way the firmware communicates with the VS1003 audio decoder.
+
+When that familiar black-and-white screen lit up again, I pressed a key and heard the dictionary speak. For a moment, I was back in those days, young again. I could feel once more the quiet, profound love so many of us born in the ’80s and ’90s grew up with.
+
+> With Dream9288T, I want to thank my parents. I also dedicate it to the kid I was, who didn’t yet understand.
+
+[中文文档](README.zh-CN.md) · [Emulator bring-up notes](docs/9288t-emulator-bringup.en.md) · [下载 / Releases](https://github.com/GaryLee3/Dream9288T/releases)
+
+[键盘矩阵 / Keyboard matrix](docs/keyboard_matrix_9288T.md) · [FAT16 用户文件系统 / FAT16 user filesystem](docs/fat16-user-filesystem.zh-CN.md)
+
+---
 
 ## x86 handoff status
 
